@@ -41,6 +41,8 @@ function OrderEditor({order,onClose,onSaved,sellerMode=false}:{order:AdminOrder;
   const [removed,setRemoved]=useState<EditLine[]>([])
   const [extra,setExtra]=useState(String(Number(order.extra_amount||0)||''))
   const [search,setSearch]=useState('')
+  const [replacementKey,setReplacementKey]=useState<number|null>(null)
+  const replacement=lines.find(line=>line.key===replacementKey)
   const [results,setResults]=useState<AdminProduct[]>([])
   const [searching,setSearching]=useState(false)
   const [searchError,setSearchError]=useState('')
@@ -51,12 +53,19 @@ function OrderEditor({order,onClose,onSaved,sellerMode=false}:{order:AdminOrder;
     let current=true
     setSearching(true);setSearchError('');setResults([])
     const timer=window.setTimeout(()=>{
-      void (sellerMode?apiRequest<{products:AdminProduct[]}>(`/api/seller-orders/${encodeURIComponent(order.id)}/products?q=${encodeURIComponent(search)}`,{cache:'no-store'}):api.listAdminProducts({page:1,limit:20,q:search,catalogId:order.catalog_id||undefined})).then(r=>{if(current)setResults(r.products.filter(p=>p.active))}).catch(e=>{if(current)setSearchError(e instanceof Error?e.message:'Não foi possível buscar produtos.')}).finally(()=>{if(current)setSearching(false)})
+      void (sellerMode?apiRequest<{products:AdminProduct[]}>(`/api/seller-orders/${encodeURIComponent(order.id)}/products?q=${encodeURIComponent(search)}`,{cache:'no-store'}):api.listAdminProducts({page:1,limit:20,q:search,catalogId:order.catalog_id||undefined})).then(r=>{if(current)setResults(r.products.filter(p=>p.active&&(!replacement||p.id===replacement.productId)))}).catch(e=>{if(current)setSearchError(e instanceof Error?e.message:'Não foi possível buscar produtos.')}).finally(()=>{if(current)setSearching(false)})
     },250)
     return()=>{current=false;window.clearTimeout(timer)}
-  },[search,order.catalog_id,order.id,sellerMode])
+  },[search,order.catalog_id,order.id,sellerMode,replacementKey])
   const patch=(key:number,change:Partial<EditLine>)=>setLines(prev=>prev.map(line=>line.key===key?{...line,...change}:line))
   const add=(product:AdminProduct)=>{
+    if(replacement){
+      if(product.id!==replacement.productId)return
+      const selections=Object.fromEntries((product.variations||[]).flatMap(g=>g.options.includes(replacement.selections[g.name])?[[g.name,replacement.selections[g.name]]]:g.options.length===1?[[g.name,g.options[0]]]:[]))
+      // Replace as a new line: the server restores the original stock bucket and debits the new one atomically.
+      setLines(prev=>prev.map(line=>line.key===replacement.key?{key:line.key,productId:product.id,name:product.name,sku:product.sku,quantity:line.quantity,unitPrice:line.unitPrice,selections,product}:line))
+      setReplacementKey(null);setSearch('');setResults([]);return
+    }
     const selections=Object.fromEntries((product.variations||[]).filter(g=>g.options.length===1).map(g=>[g.name,g.options[0]]))
     setLines(prev=>[...prev,{key:nextKey.current++,productId:product.id,name:product.name,sku:product.sku,quantity:'1',unitPrice:String(product.catalogPrice??product.price),selections,product}])
     setSearch('');setResults([])
@@ -90,7 +99,7 @@ function OrderEditor({order,onClose,onSaved,sellerMode=false}:{order:AdminOrder;
   }
   const save=async(event:React.FormEvent)=>{
     event.preventDefault()
-    if(busy||!lines.length)return
+    if(busy||!lines.length||replacementKey!==null)return
     if(lines.some(line=>line.quantity.trim()===''||line.unitPrice.trim()===''||!Number.isSafeInteger(Number(line.quantity))||Number(line.quantity)<1||Number(line.quantity)>999||!Number.isFinite(Number(line.unitPrice))||Number(line.unitPrice)<0)){setError('Confira as quantidades e os valores.');return}
     if(!Number.isFinite(Number(extra))||Number(extra)<0||extraCents>999999999999||!Number.isSafeInteger(extraCents)||subtotalCents<discountCents||total>9999999999.99){setError('Confira o valor extra e o total do pedido. O subtotal não pode ser inferior ao desconto existente.');return}
     setBusy(true);setError('')
@@ -107,13 +116,14 @@ function OrderEditor({order,onClose,onSaved,sellerMode=false}:{order:AdminOrder;
     <div className="svx-order-edit__body">
       <p>Retire produtos ou grades indisponíveis, ajuste quantidades e preços ou adicione produtos. As alterações só valem para este pedido e serão efetivadas ao salvar.</p>
       {groups.some(group=>group.lines.length>1)&&<section className="svx-order-edit__groups" aria-label="Remover produtos completos"><h3>Remover produto inteiro</h3><p>Retire todas as grades de um mesmo produto de uma vez.</p>{groups.filter(group=>group.lines.length>1).map(group=><button key={group.key} type="button" disabled={busy} onClick={()=>removeLines(group.lines.map(line=>line.key))}><Trash2 size={16}/><span>{group.lines[0].name} · {group.lines.length} grades</span><strong>Remover todas</strong></button>)}</section>}
-      {lines.map((line,index)=><article key={line.key} className="svx-order-edit__item"><div className="svx-order-edit__item-head"><div><strong>{line.name}</strong><small>REF. {line.sku||'—'}</small></div><button type="button" aria-label={'Remover item '+(index+1)} disabled={busy} onClick={()=>removeLines([line.key])}><Trash2 size={17}/><span>{Object.keys(line.selections).length?'Remover grade':'Remover produto'}</span></button></div>
+      {lines.map((line,index)=><article key={line.key} className="svx-order-edit__item"><div className="svx-order-edit__item-head"><div><strong>{line.name}</strong><small>REF. {line.sku||'—'}</small></div><button type="button" aria-label={'Remover item '+(index+1)} disabled={busy} onClick={()=>{if(replacementKey===line.key){setReplacementKey(null);setSearch('');setResults([])}removeLines([line.key])}}><Trash2 size={17}/><span>{Object.keys(line.selections).length?'Remover grade':'Remover produto'}</span></button></div>
+        {!line.product&&line.productId&&<button type="button" className="secondary-action" disabled={busy} onClick={()=>{setReplacementKey(line.key);setSearch(line.sku||line.name);setResults([]);document.getElementById('svx-order-add-product')?.scrollIntoView({block:'nearest',behavior:'smooth'})}}>Trocar cor ou grade</button>}
         {line.product?(line.product.variations||[]).map(group=><label key={group.name}>{group.name}<select required value={line.selections[group.name]||''} disabled={busy} onChange={e=>chooseVariation(line,group.name,e.target.value)}><option value="">Selecione</option>{group.options.map(option=><option key={option}>{option}</option>)}</select></label>):<small>{Object.entries(line.selections).map(([k,v])=>k+': '+v).join(' · ')}</small>}
         <div className="svx-order-edit__fields"><label>Quantidade<input aria-label={'Quantidade do item '+(index+1)} type="number" min="1" max="999" step="1" required value={line.quantity} disabled={busy} onChange={e=>patch(line.key,{quantity:e.target.value})}/></label><label>Preço unitário (R$)<input aria-label={'Preço unitário do item '+(index+1)} type="number" min="0" max="9999999999.99" step=".01" required value={line.unitPrice} disabled={busy} onChange={e=>patch(line.key,{unitPrice:e.target.value})}/></label><div><small>Subtotal</small><strong>{money.format((Number(line.quantity)||0)*Math.round((Number(line.unitPrice)||0)*100)/100)}</strong></div></div>
       </article>)}
       {removed.length>0&&<section className="svx-order-edit__removed" aria-label="Itens removidos"><h3>Retirados do pedido ({removed.length})</h3><p>Você ainda pode desfazer antes de salvar.</p>{removed.map(line=><div key={line.key}><span><strong>{line.name}</strong><small>{Object.entries(line.selections).map(([k,v])=>k+': '+v).join(' · ')||line.sku||'Sem grade'} · {line.quantity} un.</small></span><button type="button" disabled={busy} onClick={()=>restoreLine(line.key)} aria-label={'Restaurar item '+line.key}>Desfazer</button></div>)}</section>}
       {!lines.length&&<p>Adicione pelo menos um produto para salvar o pedido. Se todo o pedido estiver indisponível, use o cancelamento do talão com a administração da loja.</p>}
-      <section className="svx-order-edit__add"><h3><Plus size={18}/> Adicionar produto</h3><label><Search size={16}/><input aria-label="Buscar produto para o pedido" placeholder="Nome ou referência" value={search} disabled={busy} onChange={e=>setSearch(e.target.value)}/></label>
+      <section id="svx-order-add-product" className="svx-order-edit__add"><h3><Plus size={18}/> {replacement?`Trocar grade: ${replacement.name}`:"Adicionar produto"}</h3>{replacement&&<p>Selecione a mesma peça para escolher uma nova grade. <button type="button" className="secondary-action" onClick={()=>{setReplacementKey(null);setSearch('');setResults([])}}>Cancelar troca</button></p>}<label><Search size={16}/><input aria-label="Buscar produto para o pedido" placeholder="Nome ou referência" value={search} disabled={busy} onChange={e=>setSearch(e.target.value)}/></label>
         {searching&&<small role="status">Buscando produtos…</small>}{searchError&&<p role="alert">{searchError}</p>}
         {!searching&&search.trim()&&!results.length&&!searchError&&<small>Nenhum produto encontrado.</small>}
         {results.map(product=><button key={product.id} type="button" disabled={busy} onClick={()=>add(product)}><span><strong>{product.name}</strong><small>{product.sku}</small></span><b>{money.format(product.catalogPrice??product.price)}</b><Plus size={17}/></button>)}
@@ -121,7 +131,7 @@ function OrderEditor({order,onClose,onSaved,sellerMode=false}:{order:AdminOrder;
       <section className="svx-order-edit__groups" aria-label="Valor extra do pedido"><h3>Valor extra (opcional)</h3><p>Acréscimo único ao pedido, sem alterar produtos ou estoque. Deixe vazio ou zero para remover.</p><label>Valor extra (R$)<input aria-label="Valor extra do pedido" type="number" min="0" max="9999999999.99" step=".01" inputMode="decimal" placeholder="0,00" value={extra} disabled={busy} onChange={e=>setExtra(e.target.value)}/></label><p>Subtotal dos produtos: {money.format(subtotalCents/100)}{discountCents>0?' · Desconto: '+money.format(discountCents/100):''}</p></section>
       {error&&<p role="alert" className="form-error">{error}</p>}
     </div>
-    <footer><div><small>Total atualizado</small><strong>{money.format(total)}</strong></div><button type="button" className="secondary-action" disabled={busy} onClick={()=>void close()}>Cancelar</button><button className="primary-action" disabled={busy||!lines.length}>{busy?'Salvando…':'Salvar alterações'}</button></footer>
+    <footer><div><small>Total atualizado</small><strong>{money.format(total)}</strong></div><button type="button" className="secondary-action" disabled={busy} onClick={()=>void close()}>Cancelar</button><button className="primary-action" disabled={busy||!lines.length||replacementKey!==null}>{busy?'Salvando…':'Salvar alterações'}</button></footer>
   </form></div>
 }
 
