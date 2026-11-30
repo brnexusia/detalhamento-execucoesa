@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import ShopvaxLoading from './ShopvaxLoading'
-import { apiRequest } from './api'
+import { api, apiRequest } from './api'
 import AdminApp from './AdminApp'
 import ScannerModule1 from './ScannerModule1'
 import ScannerPublishModule from './ScannerPublishModule'
@@ -24,6 +24,26 @@ function RedirectTo({ path }: { path: string }) {
 }
 
 type BillingGate = 'checking' | 'paid' | 'payment' | 'anonymous' | 'unavailable'
+
+function AccountExit() {
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  async function leave() {
+    if(busy)return
+    setBusy(true);setError('')
+    try {
+      await api.logout()
+      window.location.replace('/entrar')
+    } catch (e) {
+      if ((e as Error & {status?:number}).status===401) { window.location.replace('/entrar'); return }
+      setError('Não foi possível encerrar a sessão. Tente novamente.')
+    } finally { setBusy(false) }
+  }
+  return <div className="svx-billing-account-exit" style={{display:'flex',flexWrap:'wrap',alignItems:'center',justifyContent:'flex-end',gap:12,padding:'16px 24px'}}>
+    {error&&<p role="alert">{error}</p>}
+    <button type="button" className="secondary-action" onClick={()=>void leave()} disabled={busy}>{busy?'Saindo…':'Sair e entrar com outra conta'}</button>
+  </div>
+}
 
 export default function AdminRoute() {
   const [path, setPath] = useState(() => window.location.pathname)
@@ -61,9 +81,9 @@ export default function AdminRoute() {
     <p>Verificando acesso ao painel…</p>
   </main>
   if (billingGate === 'anonymous') return <RedirectTo path="/entrar" />
-  if (billingGate === 'unavailable') return <section className="svx-billing" role="alert"><h1>Não foi possível confirmar a assinatura.</h1><p>Por segurança, o painel permanece bloqueado até que a verificação funcione.</p><button type="button" onClick={() => setRevision(x => x + 1)}>Verificar novamente</button></section>
+  if (billingGate === 'unavailable') return <section className="svx-billing" role="alert"><h1>Não foi possível confirmar a assinatura.</h1><p>Por segurança, o painel permanece bloqueado até que a verificação funcione.</p><button type="button" onClick={() => setRevision(x => x + 1)}>Verificar novamente</button><AccountExit/></section>
   if (billingGate === 'payment' && !subscription) return <RedirectTo path="/painel/assinatura" />
-  if (billingGate === 'payment') return <ShopvaxStripeBilling />
+  if (billingGate === 'payment') return <><AccountExit/><ShopvaxStripeBilling /></>
 
   const analytics = path === '/painel/relatorios' || path.startsWith('/painel/relatorios/')
   if (analytics) return <AdminSectionFrame active="relatorios"><AnalyticsPanel/></AdminSectionFrame>
