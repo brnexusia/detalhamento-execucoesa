@@ -703,3 +703,14 @@
   .app:not(.app--feed) .svx-store-quick-navigation {gap:10px;padding-block:10px 12px}
   .app:not(.app--feed) .svx-store-quick-navigation .svx-store-catalog-switch a {padding:9px 12px}
 }
+
+
+/* Keep the product price, color/size options and quantity away from the sheet edge. */
+.app:not(.app--feed) .product-picker .product-picker__scroll {
+  padding-inline: clamp(18px, 3vw, 32px);
+  box-sizing: border-box;
+}
+.app:not(.app--feed) .product-picker .variant-options {
+  gap: 8px;
+  flex-wrap: wrap;
+}
