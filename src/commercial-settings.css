@@ -68,3 +68,23 @@
   .panel-shell .commercial-grid {grid-template-columns:minmax(0,1fr);}
   .panel-shell .commercial-actions {align-items:stretch;}
 }
+
+
+/* Embedded commercial settings use a light surface, not the dark standalone notice. */
+.panel-shell .commercial-shell--embedded {
+  box-sizing:border-box;
+  padding-inline:clamp(12px, 2vw, 24px);
+  min-width:0;
+}
+.panel-shell .commercial-rule {
+  color:var(--svx-ink,#171715);
+  flex-wrap:wrap;
+  align-items:baseline;
+}
+.panel-shell .commercial-rule strong {color:#171715;flex:0 0 auto}
+.panel-shell .commercial-rule span {color:#514b43;flex:1 1 240px;line-height:1.5}
+.panel-shell .commercial-note textarea {
+  box-sizing:border-box;
+  width:100%;
+  margin-inline:0;
+}
