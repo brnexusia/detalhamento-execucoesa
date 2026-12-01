@@ -13,6 +13,7 @@ const routeBase=window.location.pathname.startsWith('/afiliados')?'/afiliados':'
 function go(path:string){window.history.pushState({},'',path);window.dispatchEvent(new PopStateEvent('popstate'))}
 export default function ShopvaxPartnerPortal(){
  const [mode,setMode]=useState<'login'|'register'>(window.location.pathname.endsWith('/cadastro')?'register':'login')
+ const [ownerEntry,setOwnerEntry]=useState(window.location.pathname.endsWith('/lojista'))
  const [existingAccount,setExistingAccount]=useState(false)
  const [form,setForm]=useState({name:'',email:'',password:'',pixKey:''})
  const [dashboard,setDashboard]=useState<Dashboard|null>(null)
@@ -37,7 +38,7 @@ export default function ShopvaxPartnerPortal(){
    }
    finally{setLoading(false);setPaging(false)}
  }
- useEffect(()=>{void load()},[])
+ useEffect(()=>{if(ownerEntry)setLoading(false);else void load()},[])
  const submit=async(event:React.FormEvent)=>{
   event.preventDefault();setBusy(true);setError('')
   try{
@@ -52,6 +53,17 @@ export default function ShopvaxPartnerPortal(){
    if(mode==='register')setNotice('Conta criada! Seu código e link já estão vinculados à sua conta.')
   }catch(err){setError(err instanceof Error?err.message:'Não foi possível acessar o programa.')}
   finally{setBusy(false)}
+ }
+ const enterWithOwner=async()=>{
+  if(busy)return
+  setBusy(true);setError('')
+  try{
+   const result=await apiRequest<{ok:boolean}>('/api/partners/owner-session',{method:'POST',body:JSON.stringify({confirm:true})})
+   if(result?.ok!==true)throw new Error('Não foi possível confirmar o acesso ao programa.')
+   setOwnerEntry(false);setLoading(true);go(routeBase);await load()
+  }catch(err){
+   setError((err as Error & {status?:number}).status===401?'Entre primeiro na sua conta de lojista, usando o Google se foi assim que você se cadastrou. Depois, abra Afiliados no menu do painel.':err instanceof Error?err.message:'Não foi possível entrar.')
+  }finally{setBusy(false)}
  }
  const logout=async()=>{
   setBusy(true);setError('')
@@ -92,13 +104,22 @@ export default function ShopvaxPartnerPortal(){
  }
  return <main className="svx-partner svx-partner--redesign">
   <header className="svx-partner__top"><a href="/" className="svx-partner__brand"><img src="/brand/shopvax-symbol.svg" alt="" aria-hidden="true"/><img src="/brand/shopvax-wordmark.svg" alt="Shopvax"/><span>Parceiros</span></a><span><Handshake size={18}/> Programa de indicações</span></header>
-  {loading?<p>Carregando área de parceiros…</p>:!dashboard&&loadFailure?
+  {ownerEntry?<section className="svx-partner__auth">
+   <span className="svx-partner__eyebrow">PARA LOJISTAS</span>
+   <h1>Acesse o programa de afiliados.</h1>
+   <p>Use sua conta de lojista já autenticada, inclusive se ela foi criada pelo Google. Ao continuar, você ativa seu perfil de afiliado caso ainda não tenha um, sem criar outra conta.</p>
+   {error&&<p role="alert" className="svx-partner__error">{error}</p>}
+   <button className="svx-partner__primary" type="button" disabled={busy} onClick={()=>void enterWithOwner()}>{busy?'Processando…':'Continuar com minha conta de lojista'} <ArrowRight size={17}/></button>
+   <p><a href="/entrar">Entrar na conta de lojista (Google ou senha)</a></p>
+   <p><a href={routeBase+'/entrar'}>Usar uma conta de parceiro independente</a></p>
+  </section>:loading?<p>Carregando área de parceiros…</p>:!dashboard&&loadFailure?
     <section className="svx-partner__auth"><h1>Não foi possível abrir o portal.</h1><p role="alert" className="svx-partner__error">{loadFailure}</p><button type="button" onClick={()=>{setLoadFailure('');setLoading(true);void load()}}>Tentar novamente <RefreshCcw size={16}/></button></section>
     :!dashboard?
    <section className="svx-partner__auth">
     <span className="svx-partner__eyebrow">PORTAL INDEPENDENTE</span>
     <h1>{mode==='register'?'Seja parceiro ShopVax.':'Acesse seu painel de indicações.'}</h1>
     <p>Indique lojistas. A conversão somente é reconhecida após o primeiro pagamento confirmado pela Stripe. Os valores das comissões são definidos e aprovados pela administração.</p>
+    <p><a href={routeBase+'/lojista'}>Já tem uma loja? Acesse com sua conta de lojista, inclusive pelo Google.</a></p>
     <form onSubmit={submit}>
      {mode==='register'&&!existingAccount&&<label>Nome completo<input required maxLength={120} autoComplete="name" value={form.name} onChange={e=>setForm(x=>({...x,name:e.target.value}))}/></label>}
      <label>E-mail<input required type="email" autoComplete="email" value={form.email} onChange={e=>setForm(x=>({...x,email:e.target.value}))}/></label>
