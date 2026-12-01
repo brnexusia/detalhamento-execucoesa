@@ -36,6 +36,7 @@ COPY scripts/backfill-media-variants.mjs ./scripts/backfill-media-variants.mjs
 COPY scripts/import-mama-once.mjs ./scripts/import-mama-once.mjs
 COPY scripts/import-pijamma-once.mjs ./scripts/import-pijamma-once.mjs
 COPY scripts/import-pijamma-feed.mjs ./scripts/import-pijamma-feed.mjs
+COPY scripts/repair-pijamma-media.mjs ./scripts/repair-pijamma-media.mjs
 COPY scripts/mama-public-album-links.mjs ./scripts/mama-public-album-links.mjs
 COPY scripts/mama-import-remaining-plan.mjs ./scripts/mama-import-remaining-plan.mjs
 # Tesseract OCR + Poppler stay in the main Node container; no Python ML runtime.
