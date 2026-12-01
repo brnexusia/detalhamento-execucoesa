@@ -1,4 +1,4 @@
-import { BarChart3, Home, Package, Palette, ReceiptText, Settings, Users } from 'lucide-react'
+import { BarChart3, Home, Package, Palette, ReceiptText, Settings, Users, Handshake } from 'lucide-react'
 
 export type PrimaryAdminSection = 'inicio' | 'produtos' | 'pedidos' | 'vendedoras' | 'relatorios' | 'loja' | 'temas'
 
@@ -48,5 +48,6 @@ export default function AdminNavigation({ active, counts = {}, planCode, onNavig
         <Icon size={18}/><span>{item.label}</span>{typeof count === 'number' && <b>{count}</b>}
       </button>
     })}
+    <button type="button" onClick={async () => { if (beforeNavigate && await beforeNavigate() === false) return; onNavigate?.(); window.location.assign('/afiliados/lojista') }}><Handshake size={18}/><span>Afiliados</span></button>
   </nav>
 }
