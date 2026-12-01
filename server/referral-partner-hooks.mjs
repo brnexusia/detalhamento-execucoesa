@@ -141,6 +141,31 @@ async function registerPartner(req,res){
   res.set('Cache-Control','private, no-store')
   res.status(201).json({ok:true,status:'active',code,referralPath:'/criar-conta?ref='+encodeURIComponent(code),message:'Conta criada. Seu código e seu link de indicação já estão disponíveis no painel.'})
 }
+// Explicit opt-in from an authenticated store owner's session, including Google-only accounts.
+// Never accept a user ID, email or code from the browser for this operation.
+async function enterPartnerFromOwner(req,res){
+  await ensureReferralSchema()
+  const user=await currentUser(req,ownerSessionCookie)
+  if(!user)return sendError(res,401,'Entre primeiro na sua conta de lojista, inclusive pelo Google.')
+  if(!(await pool.query('SELECT 1 FROM stores WHERE owner_id=$1 LIMIT 1',[user.id])).rowCount)
+    return sendError(res,403,'Esta sessão não pertence a um lojista.')
+  if(req.body?.confirm!==true)return sendError(res,400,'Confirme o acesso ao programa de afiliados.')
+  const client=await pool.connect()
+  try{
+    await client.query('BEGIN')
+    await client.query("INSERT INTO shopvax_partners(id,user_id,code,status) VALUES($1,$2,$3,'active') ON CONFLICT(user_id) DO NOTHING",[id(),user.id,'SVP-'+crypto.randomBytes(6).toString('hex').toUpperCase()])
+    const partner=(await client.query('SELECT status,code FROM shopvax_partners WHERE user_id=$1 FOR UPDATE',[user.id])).rows[0]
+    if(!partner){await client.query('ROLLBACK');return sendError(res,503,'Não foi possível abrir o perfil de parceiro. Tente novamente.')}
+    if(partner.status==='suspended'){await client.query('ROLLBACK');return sendError(res,403,'Conta de parceiro suspensa.')}
+    const token=crypto.randomBytes(32).toString('base64url')
+    await client.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '30 days')",[hash(token),user.id])
+    await client.query('COMMIT')
+    res.cookie(sessionCookie,token,{httpOnly:true,sameSite:'lax',secure:req.secure||req.get('x-forwarded-proto')==='https',maxAge:2592000000,path:'/'})
+    res.set('Cache-Control','private, no-store')
+    return res.json({ok:true,status:partner.status})
+  }catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error}
+  finally{client.release()}
+}
 async function logoutPartner(req,res){
   const token=parseToken(req)
   if(token){
@@ -354,6 +379,7 @@ function install(app) {
   app.get('/api/public/referrals/resolve',partnerRateLimit(120,10*60_000),noCache,wrap(resolveCode))
   app.post('/api/partners/register',express.json({limit:'16kb'}),sameOrigin,partnerRateLimit(12,15*60_000),wrap(registerPartner))
   app.post('/api/partners/login',express.json({limit:'8kb'}),sameOrigin,partnerRateLimit(40,15*60_000),partnerRateLimit(10,15*60_000,'email'),wrap(loginPartner))
+  app.post('/api/partners/owner-session',express.json({limit:'4kb'}),sameOrigin,partnerRateLimit(20,15*60_000),wrap(enterPartnerFromOwner))
   app.post('/api/partners/logout',sameOrigin,wrap(logoutPartner))
   app.get('/api/partners/dashboard',noCache,wrap(partnerDashboard))
   app.put('/api/partners/pix',express.json({limit:'4kb'}),sameOrigin,wrap(updatePartnerPix))
