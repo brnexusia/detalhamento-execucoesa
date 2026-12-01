@@ -96,15 +96,22 @@ async function stage(storeId,jobId){
 }
 async function inspect(storeId,jobId){
   const q=await pool.query('SELECT n.id,n.normalized_data,n.review_data,n.selected,c.raw_data AS candidate FROM import_normalized_products n JOIN import_candidates c ON c.id=n.source_candidate_id AND c.store_id=n.store_id AND c.job_id=n.job_id WHERE n.job_id=$1 AND n.store_id=$2 ORDER BY n.id',[jobId,storeId])
-  const products=q.rows.map(row=>({...assess(row),id:row.id,edited:!!row.review_data,selected:row.selected}))
+  const products=q.rows.map(row=>({...assess(row),id:row.id,edited:!!row.review_data,selected:row.selected,storedSku:String(row.review_data?.sku||'').trim()}))
   const unique=new Set(products.map(p=>p.url).filter(Boolean))
   const skuUrls=new Map()
   for(const p of products){if(!p.sku||!p.url)continue;const k=p.sku.toLowerCase();if(!skuUrls.has(k))skuUrls.set(k,new Set());skuUrls.get(k).add(p.url)}
-  return {products,count:unique.size,invalid:products.filter(p=>p.issues.length).length,conflicts:[...skuUrls.values()].filter(s=>s.size>1).length}
+  const raw=await pool.query('SELECT source_url FROM import_candidates WHERE job_id=$1 AND store_id=$2',[jobId,storeId])
+  const sourceUrls=new Set(raw.rows.map(r=>identity(r.source_url)).filter(Boolean))
+  const missingSources=[...sourceUrls].filter(url=>!unique.has(url)).length
+  const unexpectedSources=[...unique].filter(url=>!sourceUrls.has(url)).length
+  const byUrl=new Map()
+  for(const p of products){if(!p.url)continue;if(!byUrl.has(p.url))byUrl.set(p.url,new Set());byUrl.get(p.url).add(Number(p.review.data.price))}
+  const priceConflicts=[...byUrl.values()].filter(s=>s.size>1).length
+  return {products,count:unique.size,sourceCount:sourceUrls.size,missingSources,unexpectedSources,priceConflicts,invalid:products.filter(p=>p.issues.length).length,conflicts:[...skuUrls.values()].filter(s=>s.size>1).length}
 }
 async function select(storeId,jobId,report,limit){
-  if(!report.count||report.count!==expected||report.invalid||report.conflicts)throw Error('Publicação bloqueada: quantidade divergente, dados incompletos ou SKUs conflitantes.')
-  if(report.products.some(p=>p.edited&&(!p.selected||!p.review.data.sku)))throw Error('Revisões manuais requerem conferência; não serão sobrescritas.')
+  if(!report.count||report.count!==expected||report.invalid||report.conflicts||report.priceConflicts||report.missingSources||report.unexpectedSources||report.sourceCount!==expected)throw Error('Publicação bloqueada: quantidade divergente, dados incompletos ou SKUs conflitantes.')
+  if(report.products.some(p=>p.edited&&(!p.selected||!p.storedSku)))throw Error('Revisões manuais requerem conferência; não serão sobrescritas.')
   const skus=[...new Set(report.products.map(p=>p.sku.toLowerCase()))]
   const existing=await pool.query('SELECT count(*)::int AS n FROM products WHERE store_id=$1 AND lower(btrim(sku))=ANY($2::text[])',[storeId,skus])
   if(Number(existing.rows[0].n)>0)throw Error('Há SKUs existentes. Revise para não alterar preços ou fotos existentes.')
@@ -152,7 +159,7 @@ async function main(){
     const job=await stage(store.id,jobId)
     if(job.status==='completed'){log('fim',{status:'already_completed',jobId,created:job.published_count,skipped:job.skipped_existing_count});return}
     const report=await inspect(store.id,jobId)
-    log('revisao',{jobId,rows:report.products.length,uniqueProducts:report.count,invalid:report.invalid,skuConflicts:report.conflicts,expected,issues:report.products.filter(p=>p.issues.length).slice(0,20).map(p=>({id:p.id,issues:p.issues}))})
+    log('revisao',{jobId,rows:report.products.length,uniqueProducts:report.count,invalid:report.invalid,skuConflicts:report.conflicts,priceConflicts:report.priceConflicts,sourceCount:report.sourceCount,missingSources:report.missingSources,unexpectedSources:report.unexpectedSources,expected,issues:report.products.filter(p=>p.issues.length).slice(0,20).map(p=>({id:p.id,issues:p.issues}))})
     if(!publish){log('fim',{status:'review_ready',jobId,note:'Confira os dados no scanner antes de publicar.'});return}
     await select(store.id,jobId,report,limit)
     const res={statusCode:200,payload:null,status(v){this.statusCode=v;return this},json(v){this.payload=v;return this}}
