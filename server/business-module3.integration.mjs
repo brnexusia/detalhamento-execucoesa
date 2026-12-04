@@ -187,6 +187,37 @@ try {
   response = await fetch(`${base}/api/public/store/${account.storeSlug}?sort=price_desc&limit=1&cursor=${encodeURIComponent(lowPricePage.page.nextCursor)}`, { headers: { ...sortedHeaders, cookie: visitorCookie } })
   assert.equal(response.status, 400, 'cursor de outra ordenação deve ser rejeitado')
 
+  // Alex's reported regression: a selection must transfer every product,
+  // with independent catalog membership and no duplicate stock records.
+  response = await admin('/api/admin/catalogs', account.cookie, {
+    method:'POST', body:JSON.stringify({name:'Transferência de teste',kind:'varejo'}),
+  })
+  assert.equal(response.status,201)
+  const transferTarget=(await response.json()).catalog
+  const ids=[product.id,secondProduct.id]
+  const transferPath='/api/admin/catalogs/'+transferTarget.id+'/transfer-members'
+  const sourceId=defaultPage.activeCatalog.id
+  response=await admin(transferPath,account.cookie,{method:'POST',body:JSON.stringify({ids,sourceCatalogId:sourceId,move:false})})
+  assert.equal(response.status,200)
+  assert.equal((await response.json()).changed,ids.length)
+  const membership=await db.query('SELECT product_id,visible FROM catalog_products WHERE catalog_id=$1 AND product_id=ANY($2::text[])',[transferTarget.id,ids])
+  assert.equal(membership.rowCount,ids.length)
+  assert.ok(membership.rows.every(row=>row.visible))
+  response=await admin(transferPath,account.cookie,{method:'POST',body:JSON.stringify({ids:[...ids,'foreign-product-invalid'],sourceCatalogId:sourceId,move:false})})
+  assert.equal(response.status,409,'um item inválido não pode causar transferência parcial')
+  response=await admin(transferPath,account.cookie,{method:'POST',body:JSON.stringify({ids,sourceCatalogId:sourceId,move:true})})
+  assert.equal(response.status,400,'o catálogo geral não pode ser esvaziado pela transferência')
+  response=await admin('/api/admin/catalogs/'+catalog.id+'/transfer-members',account.cookie,{method:'POST',body:JSON.stringify({ids,sourceCatalogId:transferTarget.id,move:true})})
+  assert.equal(response.status,200)
+  assert.equal((await response.json()).changed,ids.length)
+  const moved=await db.query('SELECT product_id,visible FROM catalog_products WHERE catalog_id=$1 AND product_id=ANY($2::text[])',[transferTarget.id,ids])
+  assert.equal(moved.rowCount,ids.length)
+  assert.ok(moved.rows.every(row=>row.visible===false))
+  const stockRows=await db.query('SELECT id,price FROM products WHERE id=ANY($1::text[])',[ids])
+  assert.equal(stockRows.rowCount,ids.length)
+  assert.equal(Number(stockRows.rows.find(row=>row.id===product.id).price),100)
+  assert.equal(Number(stockRows.rows.find(row=>row.id===secondProduct.id).price),80)
+
   response = await admin('/api/admin/products/bulk-delete', account.cookie, {
     method: 'POST',
     body: JSON.stringify({ ids: [product.id, secondProduct.id, 'produto-de-outra-loja-inexistente'] }),
