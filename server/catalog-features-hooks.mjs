@@ -381,6 +381,48 @@ async function setCatalogMembers(req,res) {
    RETURNING product_id`,[catalog.id,storeId,ids])
  return res.json({ok:true,changed:result.rowCount})
 }
+// One atomic membership transfer; never delete a product or move it out of the general base.
+async function transferCatalogMembers(req,res){
+ const storeId=req.catalogStore.store_id
+ if(req.catalogStore.plan_tier!=='ouro')return res.status(403).json({error:'Catálogos adicionais requerem Gold.',code:'GOLD_REQUIRED'})
+ const targetId=String(req.params.catalogId||'').trim()
+ const sourceId=String(req.body?.sourceCatalogId||'').trim()
+ const move=req.body?.move===true
+ const ids=[...new Set((Array.isArray(req.body?.ids)?req.body.ids:[]).map(x=>String(x||'').trim()).filter(Boolean))]
+ if(!ids.length||ids.length>500||!targetId||targetId===sourceId||(!sourceId&&move))return res.status(400).json({error:'Selecione até 500 produtos e um catálogo de destino diferente.'})
+ const client=await pool.connect()
+ try{
+  await client.query('BEGIN')
+  const catalogs=(await client.query('SELECT * FROM catalogs WHERE store_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR UPDATE',[storeId,[targetId,...(sourceId?[sourceId]:[])]] )).rows
+  const target=catalogs.find(c=>c.id===targetId),source=catalogs.find(c=>c.id===sourceId)
+  if(!target||!target.active||target.is_default||(sourceId&&!source)||(move&&source?.is_default)){
+   await client.query('ROLLBACK');return res.status(400).json({error:'Catálogo inválido. O catálogo geral não pode ser removido da base.'})
+  }
+  const products=await client.query(`SELECT p.id FROM products p
+    LEFT JOIN catalog_products cp ON cp.product_id=p.id AND cp.catalog_id=$3
+    WHERE p.store_id=$1 AND p.id=ANY($2::text[])
+      AND ($3='' OR CASE WHEN $4::boolean THEN cp.visible=true ELSE COALESCE(cp.visible,true) END)
+    ORDER BY p.id FOR UPDATE OF p`,[storeId,ids,sourceId,source?.explicit_membership===true])
+  if(products.rowCount!==ids.length){await client.query('ROLLBACK');return res.status(409).json({error:'A seleção mudou. Atualize os produtos antes de transferir.'})}
+  const added=await client.query(`INSERT INTO catalog_products(catalog_id,product_id,visible,media_override)
+    SELECT $1,p.id,true,src.media_override FROM products p
+    LEFT JOIN catalog_products src ON src.product_id=p.id AND src.catalog_id=$4
+    WHERE p.store_id=$2 AND p.id=ANY($3::text[])
+    ON CONFLICT(catalog_id,product_id) DO UPDATE SET visible=true,
+      media_override=COALESCE(catalog_products.media_override,EXCLUDED.media_override),updated_at=now()
+    RETURNING product_id`,[targetId,storeId,ids,sourceId])
+  if(added.rowCount!==ids.length)throw new Error('Não foi possível confirmar todas as associações.')
+  if(move){
+   // Keep existing catalog price/media metadata for a possible future restoration.
+   await client.query(`INSERT INTO catalog_products(catalog_id,product_id,visible)
+     SELECT $1,p.id,false FROM products p WHERE p.store_id=$2 AND p.id=ANY($3::text[])
+     ON CONFLICT(catalog_id,product_id) DO UPDATE SET visible=false,updated_at=now()`,[sourceId,storeId,ids])
+  }
+  await client.query('COMMIT')
+  return res.json({ok:true,changed:added.rowCount,moved:move})
+ }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error}
+ finally{client.release()}
+}
 async function downloadCatalogPdf(req, res) {
   const storeId = req.catalogStore.store_id
   const category = String(req.query?.category || '').trim().slice(0,80)
@@ -1082,6 +1124,7 @@ function install(app) {
   app.patch('/api/admin/catalogs/:catalogId', express.json({ limit: '2mb' }), requireStore, (req, res, next) => Promise.resolve(updateCatalog(req, res)).catch(next))
   app.get('/api/admin/catalogs/:catalogId/pdf', requireStore, (req, res, next) => Promise.resolve(downloadCatalogPdf(req, res)).catch(next))
   app.post('/api/admin/catalogs/:catalogId/members', express.json({limit:'32kb'}), requireStore, (req,res,next)=>Promise.resolve(setCatalogMembers(req,res)).catch(next))
+  app.post('/api/admin/catalogs/:catalogId/transfer-members', express.json({limit:'64kb'}), requireStore, (req,res,next)=>Promise.resolve(transferCatalogMembers(req,res)).catch(next))
   app.delete('/api/admin/catalogs/:catalogId', requireStore, (req, res, next) => Promise.resolve(deleteCatalog(req, res)).catch(next))
   app.get('/api/social/stores/:storeSlug/products/:productId/offers', (req,res,next) => Promise.resolve(socialProductOffers(req,res)).catch(next))
   app.post('/api/social/orders', express.json({ limit:'256kb' }), (req,res,next) => Promise.resolve(socialCreateOrder(req,res)).catch(next))
