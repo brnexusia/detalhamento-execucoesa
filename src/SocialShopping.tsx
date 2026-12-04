@@ -226,7 +226,7 @@ export default function SocialShopping({storeSlug,storeName,productId,initialCar
           <button className="svx-social-shop-primary" disabled={busy} onClick={()=>void submit()}>{busy?'Preparando…':'Preparar pedido para o WhatsApp'}</button>
           <p className="svx-social-shop-hint">Preparar um pedido não confirma pagamento nem prova que a mensagem foi enviada.</p>
         </>}
-        {step==='ready'&&ready&&<div className="svx-social-ready"><Check size={28}/><h3>Pedido {ready.code} preparado</h3><p>Abra o WhatsApp para falar com a vendedora. Seu carrinho foi preservado.</p><a className="svx-social-shop-primary" href={ready.url} target="_blank" rel="noopener noreferrer">Continuar no WhatsApp</a><button className="svx-social-shop-secondary" onClick={onClose}>Voltar ao feed</button></div>}
+        {step==='ready'&&ready&&<div className="svx-social-ready"><Check size={28}/><h3>Pedido {ready.code} preparado</h3><p>Abra o WhatsApp para falar com a vendedora. Seu carrinho foi preservado.</p><a className="svx-social-shop-primary" href={ready.url}>Continuar no WhatsApp</a><button className="svx-social-shop-secondary" onClick={onClose}>Voltar ao feed</button></div>}
         {error&&step!=='error'&&<p className="svx-social-shop-error" role="alert">{error}</p>}
       </div>
     </section>
