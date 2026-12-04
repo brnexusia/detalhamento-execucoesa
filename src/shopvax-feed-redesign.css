@@ -26,3 +26,9 @@
 .svx-feed-notice { position:fixed; left:50%; transform:translateX(-50%); bottom:max(24px,env(safe-area-inset-bottom)); z-index:130; background:#161514; color:#fff; border:1px solid #F25C05; padding:12px 17px; font-size:12px; white-space:nowrap; max-width:95vw; }
 @media(max-width:760px){.app--feed .feed-card__actions{right:12px;gap:8px}.app--feed .feed-card__actions button{width:48px;min-height:48px}.app--feed .feed-card__info{padding-right:64px}.app--feed .feed-card__info h2{font-size:clamp(30px,9vw,53px)}}
 @media(prefers-reduced-motion:reduce){.app--feed .feed-list { scroll-snap-type:none; }}
+
+/* Compact titles and price hierarchy; keep full text accessible. */
+.app.app--feed .feed-card .feed-card__info h2{font-size:clamp(19px,3.4vw,32px);line-height:1.12;letter-spacing:-.02em;text-transform:none;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.app.app--feed .feed-card .feed-card__buyline strong{font-size:clamp(18px,3vw,28px);line-height:1.15}
+.app.app--feed .feed-card :is(.svx-feed-caption,.svx-feed-caption__short){font-size:12px;line-height:1.4}
+@media(max-width:760px){.app.app--feed .feed-card .feed-card__info h2{font-size:clamp(18px,5.8vw,25px)}}
