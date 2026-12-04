@@ -385,3 +385,9 @@
     min-height:44px;
   }
 }
+
+/* Product information should leave the media as the main focus. */
+.social-feed-page .social-feed-card .social-feed-copy h2{font-size:clamp(19px,3.3vw,30px);line-height:1.12;letter-spacing:-.02em;text-transform:none;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.social-feed-page .social-feed-card .social-feed-buyline>strong{font-size:clamp(18px,2.8vw,28px);line-height:1.15}
+.social-feed-page .social-feed-card .social-feed-description p{font-size:12px;line-height:1.4}
+@media(max-width:760px){.social-feed-page .social-feed-card .social-feed-copy h2{font-size:clamp(18px,5.8vw,25px)}}
