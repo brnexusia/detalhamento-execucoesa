@@ -250,6 +250,10 @@ function Products({ data, revision, query, setQuery, onCreate, onEdit, onVisibil
   const [jobError,setJobError]=useState('')
 
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [transfer, setTransfer] = useState<{ids:string[];sourceId:string;sourceName:string;canMove:boolean;catalogs:AdminCatalog[]}|null>(null)
+  const [transferTarget,setTransferTarget]=useState('')
+  const [transferMove,setTransferMove]=useState(false)
+  const [transferNotice,setTransferNotice]=useState('')
   const [pdfBusy, setPdfBusy] = useState(false)
   const [visibilityBusy, setVisibilityBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
@@ -328,6 +332,47 @@ function Products({ data, revision, query, setQuery, onCreate, onEdit, onVisibil
     const ids=visible.map(item=>item.id)
     if(allMatching)setExcludedIds(list=>allLoadedSelected?Array.from(new Set([...list,...ids])):list.filter(id=>!ids.includes(id)))
     else setSelectedIds(list=>allLoadedSelected?list.filter(id=>!ids.includes(id)):Array.from(new Set([...list,...ids])))
+  }
+  const openTransfer=async()=>{
+    if(bulkBusy||bulkJobId||!effectiveSelected||effectiveSelected>500)return
+    setBulkBusy(true);setActionError('');setTransferNotice('')
+    try{
+      const sourceId=activeCatalog?.id||''
+      let ids=[...selectedIds]
+      if(allMatching){
+        if(pageBusy||pageError||query!==searchTerm)throw new Error('Aguarde o carregamento da seleção.')
+        const skip=new Set(excludedIds), found=new Set<string>()
+        const limit=100
+        let pages=1
+        for(let p=1;p<=pages;p++){
+          const result=await api.listAdminProducts({page:p,limit,q:searchTerm,category:activeCategory,catalogId:sourceId||undefined})
+          if(result.pagination.total!==total||!result.pagination.limit)throw new Error('A seleção mudou. Atualize antes de transferir.')
+          pages=Math.ceil(total/result.pagination.limit)
+          if(pages>100)throw new Error('Use uma seleção menor de produtos.')
+          for(const item of result.products)if(!skip.has(item.id))found.add(item.id)
+          if(found.size>500)throw new Error('Selecione até 500 produtos por operação.')
+        }
+        ids=[...found]
+      }
+      if(ids.length!==effectiveSelected)throw new Error('Não foi possível confirmar a seleção completa.')
+      const result=await api.catalogs()
+      const catalogs=result.catalogs.filter(c=>c.id!==sourceId&&c.active&&!c.isDefault&&!c.lockedByPlan)
+      if(!catalogs.length)throw new Error('Crie um catálogo de destino disponível no plano Gold.')
+      setTransfer({ids,sourceId,sourceName:activeCatalog?.name||'Catálogo geral',canMove:!!activeCatalog&&!activeCatalog.isDefault,catalogs})
+      setTransferTarget(catalogs[0].id);setTransferMove(false)
+    }catch(err){setActionError(err instanceof Error?err.message:'Não foi possível preparar a transferência.')}
+    finally{setBulkBusy(false)}
+  }
+  const executeTransfer=async()=>{
+    if(!transfer||!transferTarget||bulkBusy)return
+    setBulkBusy(true);setActionError('')
+    try{
+      const result=await apiRequest<{ok:boolean;changed:number;moved:boolean}>(`/api/admin/catalogs/${encodeURIComponent(transferTarget)}/transfer-members`,{method:'POST',body:JSON.stringify({ids:transfer.ids,sourceCatalogId:transfer.sourceId,move:transferMove&&transfer.canMove})})
+      if(!result.ok||result.changed!==transfer.ids.length)throw new Error('Não foi possível confirmar a transferência completa.')
+      setTransferNotice(result.changed.toLocaleString('pt-BR')+' produtos '+(result.moved?'transferidos':'adicionados')+' ao catálogo.')
+      setTransfer(null);setSelectionMode(false);setSelectedIds([]);setAllMatching(false);setExcludedIds([]);onRefreshed()
+    }catch(err){setActionError(err instanceof Error?err.message:'Não foi possível transferir os produtos.')}
+    finally{setBulkBusy(false)}
   }
   const ask=(scope:'selected'|'matching'|'store'|'catalog',count:number)=>{
     if(!count||bulkBusy||bulkJobId)return
@@ -474,6 +519,8 @@ function Products({ data, revision, query, setQuery, onCreate, onEdit, onVisibil
             Selecionar todos os {total.toLocaleString('pt-BR')} resultados
           </button>}
           {allMatching&&<button type="button" className="svx-products__all-results" onClick={()=>{setAllMatching(false);setExcludedIds([]);setSelectedIds([])}}>Selecionar apenas carregados</button>}
+          <button type="button" className="secondary-action" disabled={!effectiveSelected||effectiveSelected>500||bulkBusy||Boolean(bulkJobId)||pageBusy||Boolean(pageError)} onClick={()=>void openTransfer()}>Transferir para catálogo</button>
+          {effectiveSelected>500&&<small>Transferência: selecione até 500 produtos por vez.</small>}
           {!wholeCatalogSelected&&<button type="button" className="secondary-action danger" disabled={!effectiveSelected||bulkBusy||Boolean(bulkJobId)} onClick={()=>ask(allMatching?'matching':'selected',effectiveSelected)}>
             <Trash2 size={15}/>{activeCatalog&&!activeCatalog.isDefault?'Remover do catálogo':'Excluir selecionados'}
           </button>}
@@ -497,6 +544,18 @@ function Products({ data, revision, query, setQuery, onCreate, onEdit, onVisibil
     </div>}
     {jobError&&<div className="panel-error" role="alert">{jobError}<button type="button" onClick={()=>setJobError('')}>Fechar</button></div>}
     {actionError && <div className="panel-error" role="alert">{actionError}<button type="button" onClick={() => setActionError('')}>Fechar</button></div>}
+    {transferNotice&&<p role="status">{transferNotice}</p>}
+    {transfer&&<div className="svx-products__confirm-layer">
+      <button type="button" className="svx-products__confirm-backdrop" aria-label="Fechar transferência" onClick={()=>!bulkBusy&&setTransfer(null)}/>
+      <section role="dialog" aria-modal="true" aria-labelledby="svx-transfer-title" className="svx-products__confirm-card">
+        <h2 id="svx-transfer-title">Transferir produtos</h2>
+        <p><strong>{transfer.ids.length.toLocaleString('pt-BR')} produto(s)</strong> de {transfer.sourceName}. Nenhum produto será duplicado na base.</p>
+        <label>Catálogo de destino<select value={transferTarget} disabled={bulkBusy} onChange={e=>setTransferTarget(e.target.value)}>{transfer.catalogs.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        {transfer.canMove?<label><input type="checkbox" checked={transferMove} disabled={bulkBusy} onChange={e=>setTransferMove(e.target.checked)}/> Retirar do catálogo de origem após adicionar ao destino</label>:<p>Os produtos permanecerão na base do catálogo geral.</p>}
+        {actionError&&<p role="alert" className="form-error">{actionError}</p>}
+        <footer><button type="button" disabled={bulkBusy} onClick={()=>setTransfer(null)}>Cancelar</button><button type="button" disabled={bulkBusy||!transferTarget} onClick={()=>void executeTransfer()}>{bulkBusy?'Transferindo…':transferMove?'Mover produtos':'Adicionar ao catálogo'}</button></footer>
+      </section>
+    </div>}
     {intent&&<div className="svx-products__confirm-layer">
       <button type="button" className="svx-products__confirm-backdrop" aria-label="Fechar confirmação" onClick={()=>!bulkBusy&&setIntent(null)}/>
       <section role="dialog" aria-modal="true" aria-labelledby="svx-bulk-title" className="svx-products__confirm-card">
