@@ -987,18 +987,32 @@ function installScannerRoutes(app) {
       }
       const row = current.rows[0]
       const baseData = row.review_data || row.normalized_data
-      const prepared = prepareReview({ ...baseData, ...(req.body?.data && typeof req.body.data === 'object' ? req.body.data : {}) })
-      const selected = typeof req.body?.selected === 'boolean' ? req.body.selected : Boolean(row.selected)
-      if (selected && !prepared.publishable) {
+      const hasEdit = req.body?.data != null && typeof req.body.data === 'object' && !Array.isArray(req.body.data)
+      const hasSelection = typeof req.body?.selected === 'boolean'
+      if (!hasEdit && !hasSelection) {
+        await client.query('ROLLBACK')
+        return res.status(400).json({ error: 'Informe a seleção ou os dados do produto.' })
+      }
+      const selected = hasSelection ? req.body.selected : Boolean(row.selected)
+      const prepared = hasEdit ? prepareReview({ ...baseData, ...req.body.data }) : null
+      if (selected && !(prepared || prepareReview(baseData)).publishable) {
         await client.query('ROLLBACK')
         return res.status(400).json({ error: 'Para selecionar este produto, informe pelo menos nome e preço válido.' })
       }
-      const updated = await client.query(
-        `UPDATE import_normalized_products
-         SET review_data=$1,warnings=$2,confidence=$3,selected=$4,review_updated_at=now(),updated_at=now()
-         WHERE id=$5 AND job_id=$6 AND store_id=$7 RETURNING *`,
-        [JSON.stringify(prepared.data), JSON.stringify(prepared.warnings), prepared.confidence, selected, row.id, req.params.jobId, req.scannerStore.store_id],
-      )
+      // A checkbox is not an edit: preserve imported and reviewed fields, warnings,
+      // confidence and the timestamp of the actual manual edit.
+      const updated = prepared
+        ? await client.query(
+            `UPDATE import_normalized_products
+             SET review_data=$1,warnings=$2,confidence=$3,selected=$4,review_updated_at=now(),updated_at=now()
+             WHERE id=$5 AND job_id=$6 AND store_id=$7 RETURNING *`,
+            [JSON.stringify(prepared.data), JSON.stringify(prepared.warnings), prepared.confidence, selected, row.id, req.params.jobId, req.scannerStore.store_id],
+          )
+        : await client.query(
+            `UPDATE import_normalized_products SET selected=$1,updated_at=now()
+             WHERE id=$2 AND job_id=$3 AND store_id=$4 RETURNING *`,
+            [selected, row.id, req.params.jobId, req.scannerStore.store_id],
+          )
       const summary = await refreshReviewStats(client, req.params.jobId, req.scannerStore.store_id)
       const updatedJob = await client.query('SELECT * FROM import_jobs WHERE id=$1', [req.params.jobId])
       await client.query('COMMIT')

@@ -1,0 +1,54 @@
+name: Scanner - regressão seleção de produtos
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/ScannerModule1.tsx'
+      - 'src/ScannerPublishModule.tsx'
+      - 'src/scanner-module1.css'
+      - 'server/scanner-hooks.mjs'
+      - 'server/scanner-module4.integration.mjs'
+      - 'tests/shopvax-scanner-review-selection.e2e.mjs'
+      - '.github/workflows/shopvax-scanner-review-selection.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/ScannerModule1.tsx'
+      - 'src/ScannerPublishModule.tsx'
+      - 'src/scanner-module1.css'
+      - 'server/scanner-hooks.mjs'
+      - 'server/scanner-module4.integration.mjs'
+      - 'tests/shopvax-scanner-review-selection.e2e.mjs'
+      - '.github/workflows/shopvax-scanner-review-selection.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scanner-review:
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.58.2-noble
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund --package-lock=false
+      - run: npm install --no-save --no-audit --no-fund playwright@1.58.2
+      - run: node --test server/scanner-review-lock-order.test.mjs
+      - run: node server/scanner-review.test.mjs
+      - run: npm run build
+      - name: Start isolated UI with mocked APIs
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/shopvax-scanner-review.log 2>&1 &
+          for i in $(seq 1 80); do
+            if curl -fsS http://127.0.0.1:5173/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/shopvax-scanner-review.log
+          exit 1
+      - name: Select 43 products on desktop and mobile
+        run: node tests/shopvax-scanner-review-selection.e2e.mjs
+      - if: failure()
+        run: tail -120 /tmp/shopvax-scanner-review.log || true

@@ -58,6 +58,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export default function ScannerPublishModule() {
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   const [scannerOpen, setScannerOpen] = useState(false)
+  const [scannerReviewBusy, setScannerReviewBusy] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
   const [pollCount, setPollCount] = useState(0)
   const [jobs, setJobs] = useState<Job[]>([])
@@ -115,7 +116,9 @@ export default function ScannerPublishModule() {
     }
     sync()
     const onScannerVisibility = (event: Event) => {
-      setScannerOpen(Boolean((event as CustomEvent<{ open: boolean }>).detail?.open))
+      const detail = (event as CustomEvent<{ open: boolean; reviewBusy?: boolean }>).detail
+      setScannerOpen(Boolean(detail?.open))
+      setScannerReviewBusy(Boolean(detail?.open && detail.reviewBusy))
     }
     const onScannerJobs = (event: Event) => {
       const next = (event as CustomEvent<{ jobs: Job[] }>).detail?.jobs
@@ -244,6 +247,7 @@ export default function ScannerPublishModule() {
   }, [open, readyJobs])
 
   const show = () => {
+    if (scannerReviewBusy) return
     setError('')
     setSuccess(null)
     setOpen(true)
@@ -251,6 +255,7 @@ export default function ScannerPublishModule() {
   }
 
   const publish = async (job: Job) => {
+    if (scannerReviewBusy) return
     const catalogId = destinations[job.id] || ''
     if (!catalogId || !catalogs.some(c => c.id === catalogId)) {
       setError('Escolha um catálogo de destino válido antes de publicar os produtos.')
@@ -277,7 +282,7 @@ export default function ScannerPublishModule() {
     .map(job=>publishProgress[job.id])
     .find(progress=>progress && ['queued','running'].includes(progress.state))
   const action = readyTotal > 0
-    ? <button type="button" className="scanner-publish-entry" onClick={show}>
+    ? <button type="button" className="scanner-publish-entry" disabled={scannerReviewBusy} onClick={show}>
         <PackageCheck size={17} />
         {activeProgress
           ? `Importando catálogo · ${activeProgress.percent}%`
@@ -368,7 +373,7 @@ export default function ScannerPublishModule() {
                       </small>
                     )}
                     <button type="button"
-                      disabled={Boolean(busyId) || !destinations[job.id] || !catalogs.some(c=>c.id===destinations[job.id]) ||
+                      disabled={scannerReviewBusy || Boolean(busyId) || !destinations[job.id] || !catalogs.some(c=>c.id===destinations[job.id]) ||
                         ['queued','running'].includes(publishProgress[job.id]?.state||'') ||
                         (job.platform === 'pdf' && previews[job.id]?.mode !== (modes[job.id] || 'separate'))}
                       onClick={() => void publish(job)}>
