@@ -486,6 +486,8 @@ function Products({ data, revision, query, setQuery, onCreate, onEdit, onVisibil
       </div>
       <div className="page-title-actions svx-products__top-actions">
         <button type="button" className="secondary-action" onClick={()=>void generatePdf()} disabled={pdfBusy||!storeTotal} aria-label="Gerar PDF dos produtos da loja"><Download size={17} /> {pdfBusy ? 'Gerando PDF…' : 'Gerar PDF'}</button>
+        <span className="scanner-entry-slot" />
+        <span className="scanner-publish-slot" />
         <button type="button" className="primary-action" onClick={onCreate}>Novo produto <ArrowRight size={18} /></button>
       </div>
     </header>

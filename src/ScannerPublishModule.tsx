@@ -93,27 +93,8 @@ export default function ScannerPublishModule() {
   }
 
   useEffect(() => {
-    let host: HTMLElement | null = null
-    const sync = () => {
-      const title = Array.from(document.querySelectorAll<HTMLElement>('.panel-page .page-title'))
-        .find((element) => element.querySelector('h1')?.textContent?.trim() === 'Produtos')
-      // Scanner visibility is delivered by an explicit event, not a global DOM rescan.
-      if (!title) {
-        host?.remove()
-        host = null
-        setSlot(null)
-        return
-      }
-      if (!host?.isConnected || host.parentElement !== title) {
-        host?.remove()
-        host = document.createElement('span')
-        host.className = 'scanner-publish-slot'
-        const scannerEntry = title.querySelector('.scanner-entry-slot')
-        if (scannerEntry?.nextSibling) title.insertBefore(host, scannerEntry.nextSibling)
-        else title.appendChild(host)
-        setSlot(host)
-      }
-    }
+    // The target is declared by Products; never insert a node into React-managed DOM.
+    const sync = () => setSlot(document.querySelector<HTMLElement>('.svx-products__top-actions > .scanner-publish-slot'))
     sync()
     const onScannerVisibility = (event: Event) => {
       const detail = (event as CustomEvent<{ open: boolean; reviewBusy?: boolean }>).detail
@@ -131,7 +112,6 @@ export default function ScannerPublishModule() {
       window.removeEventListener('shopvax:products-ready', sync)
       window.removeEventListener('shopvax:scanner-visibility', onScannerVisibility)
       window.removeEventListener('shopvax:scanner-jobs-changed', onScannerJobs)
-      host?.remove()
     }
   }, [])
 

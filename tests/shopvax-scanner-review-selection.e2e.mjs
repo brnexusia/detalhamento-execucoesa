@@ -67,9 +67,12 @@ try {
       })
       const page=await context.newPage()
       const pageErrors=[]
-      page.on('pageerror',error=>pageErrors.push(error.message))
+      page.on('pageerror',error=>pageErrors.push(error.stack || error.message))
       await page.goto(origin+'/painel/produtos',{waitUntil:'domcontentloaded'})
       await page.getByRole('button',{name:'Importar catálogo',exact:true}).click({timeout:30000})
+      assert.equal(await page.locator('.svx-products__top-actions > .scanner-entry-slot').count(),1)
+      assert.equal(await page.locator('.svx-products__top-actions > .scanner-publish-slot').count(),1)
+      assert.deepEqual(pageErrors,[],'the products page and scanner must mount without errors')
       await page.getByRole('button',{name:'Revisar',exact:true}).click()
       const modal=page.locator('.scanner-modal--review')
       const checks=modal.locator('.scanner-review-check')
@@ -103,6 +106,7 @@ try {
         await checks.nth(i).click()
         if([3,9,19,39].includes(i)) await waitCount(i+1)
       }
+      await page.locator('.scanner-publish-floating button').filter({hasText:'Ver 40 produto(s)'}).waitFor()
       assert.equal(individualWrites,40)
       assert.equal(maxWrites,1,'requisições individuais precisam ser serializadas')
       await modal.getByRole('button',{name:'Próxima'}).click()

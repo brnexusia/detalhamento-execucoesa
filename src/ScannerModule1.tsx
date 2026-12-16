@@ -147,29 +147,11 @@ export default function ScannerModule1() {
   const reviewActionsDisabled = reviewSelectionDisabled || pendingReviewCount > 0
 
   useEffect(() => {
-    let host: HTMLElement | null = null
-    const sync = () => {
-      const title = Array.from(document.querySelectorAll<HTMLElement>('.panel-page .page-title'))
-        .find((element) => element.querySelector('h1')?.textContent?.trim() === 'Produtos')
-      if (!title) {
-        if (host) host.remove()
-        host = null
-        setSlot(null)
-        return
-      }
-      const actions = title.querySelector<HTMLElement>('.page-title-actions') || title
-      if (host?.isConnected && host.parentElement === actions) return
-      host?.remove()
-      host = document.createElement('span')
-      host.className = 'scanner-entry-slot'
-      const primaryAction = actions.querySelector(':scope > .primary-action')
-      if (primaryAction) actions.insertBefore(host, primaryAction)
-      else actions.appendChild(host)
-      setSlot(host)
-    }
+    // React owns these stable portal targets, including on initial navigation.
+    const sync = () => setSlot(document.querySelector<HTMLElement>('.svx-products__top-actions > .scanner-entry-slot'))
     sync()
     window.addEventListener('shopvax:products-ready', sync)
-    return () => { window.removeEventListener('shopvax:products-ready', sync); host?.remove() }
+    return () => window.removeEventListener('shopvax:products-ready', sync)
   }, [])
   useEffect(() => {
     const onVisibility = () => setVisible(document.visibilityState === 'visible')

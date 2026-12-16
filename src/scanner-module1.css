@@ -785,3 +785,6 @@
   .scanner-review-product {min-width:0;}
   .scanner-review-footer > div {width:100%;}
 }
+
+/* Empty React-owned portal targets must not add toolbar gaps. */
+.scanner-entry-slot:empty, .scanner-publish-slot:empty { display: none; }
