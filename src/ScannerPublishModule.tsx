@@ -58,6 +58,8 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export default function ScannerPublishModule() {
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   const [scannerOpen, setScannerOpen] = useState(false)
+  const [reviewSlot, setReviewSlot] = useState<HTMLElement | null>(null)
+  const [scannerReviewOpen, setScannerReviewOpen] = useState(false)
   const [scannerReviewBusy, setScannerReviewBusy] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
   const [pollCount, setPollCount] = useState(0)
@@ -97,8 +99,11 @@ export default function ScannerPublishModule() {
     const sync = () => setSlot(document.querySelector<HTMLElement>('.svx-products__top-actions > .scanner-publish-slot'))
     sync()
     const onScannerVisibility = (event: Event) => {
-      const detail = (event as CustomEvent<{ open: boolean; reviewBusy?: boolean }>).detail
+      const detail = (event as CustomEvent<{ open: boolean; mode?: string; reviewBusy?: boolean }>).detail
       setScannerOpen(Boolean(detail?.open))
+      const reviewing = Boolean(detail?.open && detail.mode === 'review')
+      setScannerReviewOpen(reviewing)
+      setReviewSlot(reviewing ? document.querySelector<HTMLElement>('.scanner-review-publish-slot') : null)
       setScannerReviewBusy(Boolean(detail?.open && detail.reviewBusy))
     }
     const onScannerJobs = (event: Event) => {
@@ -272,7 +277,8 @@ export default function ScannerPublishModule() {
 
   return <>
     {slot && action ? createPortal(action, slot) : null}
-    {scannerOpen && action ? createPortal(<div className="scanner-publish-floating">{action}</div>, document.body) : null}
+    {scannerReviewOpen && reviewSlot && action ? createPortal(action, reviewSlot) : null}
+    {scannerOpen && !scannerReviewOpen && action ? createPortal(<div className="scanner-publish-floating">{action}</div>, document.body) : null}
 
     {open && createPortal(
       <div className="scanner-publish-layer" role="dialog" aria-modal="true" aria-labelledby="scanner-publish-title">

@@ -165,8 +165,8 @@ export default function ScannerModule1() {
     return () => window.removeEventListener('shopvax:active-catalog',onCatalog)
   }, [])
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('shopvax:scanner-visibility', { detail: { open, reviewBusy: reviewMutationBusy } }))
-  }, [open, reviewMutationBusy])
+    window.dispatchEvent(new CustomEvent('shopvax:scanner-visibility', { detail: { open, mode, reviewBusy: reviewMutationBusy } }))
+  }, [open, mode, reviewMutationBusy])
 
   // The publication button uses the same confirmed job totals as the scanner.
   useEffect(() => {
@@ -800,6 +800,7 @@ export default function ScannerModule1() {
                 <button type="button" disabled={reviewActionsDisabled || reviewPagination.offset + reviewPagination.limit >= reviewPagination.total} onClick={() => reviewJob && void loadReview(reviewJob.id, { offset: reviewPagination.offset + reviewPagination.limit })}>Próxima <ChevronRight size={16} /></button>
               </div>
               <p role="status">{pendingReviewCount ? 'Salvando seleção de ' + pendingReviewCount + ' produto(s)…' : 'Nesta etapa nada é publicado na loja. A seleção fica salva para a próxima fase da importação.'}</p>
+              <span className="scanner-review-publish-slot" />
             </div>
           </div>
         </section>}

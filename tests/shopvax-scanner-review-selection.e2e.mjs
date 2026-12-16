@@ -106,7 +106,8 @@ try {
         await checks.nth(i).click()
         if([3,9,19,39].includes(i)) await waitCount(i+1)
       }
-      await page.locator('.scanner-publish-floating button').filter({hasText:'Ver 40 produto(s)'}).waitFor()
+      await modal.locator('.scanner-review-publish-slot button').filter({hasText:'Ver 40 produto(s)'}).waitFor()
+      assert.equal(await page.locator('.scanner-publish-floating').count(),0,'publicação não pode cobrir a revisão')
       assert.equal(individualWrites,40)
       assert.equal(maxWrites,1,'requisições individuais precisam ser serializadas')
       await modal.getByRole('button',{name:'Próxima'}).click()

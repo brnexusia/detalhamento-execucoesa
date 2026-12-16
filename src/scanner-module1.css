@@ -788,3 +788,11 @@
 
 /* Empty React-owned portal targets must not add toolbar gaps. */
 .scanner-entry-slot:empty, .scanner-publish-slot:empty { display: none; }
+
+/* Publish from the modal footer, not from an overlay that can cover pagination. */
+.scanner-review-publish-slot:empty { display: none; }
+.scanner-review-publish-slot { grid-column: 1 / -1; display: flex; justify-content: flex-end; min-width: 0; }
+.scanner-review-publish-slot .scanner-publish-entry { background: var(--ink); color: #fff; border-color: var(--ink); font-size: 11px; }
+@media (max-width:720px) {
+  .scanner-review-publish-slot .scanner-publish-entry { width: 100%; }
+}
