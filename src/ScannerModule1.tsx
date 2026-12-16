@@ -79,6 +79,18 @@ function cloneReviewData(data: ImportReviewData): ImportReviewData {
   }
 }
 
+function formatReviewPrice(data: ImportReviewData) {
+  if (data.price == null || !Number.isFinite(Number(data.price))) return 'Preço não encontrado'
+  const currency = typeof data.currency === 'string' && /^[A-Z]{3}$/i.test(data.currency) ? data.currency : 'BRL'
+  return Number(data.price).toLocaleString('pt-BR', { style: 'currency', currency })
+}
+
+function validReviewProduct(product: ImportReviewProduct | undefined) {
+  return !!product && typeof product.id === 'string' && typeof product.selected === 'boolean' &&
+    !!product.data && typeof product.data.name === 'string' && Array.isArray(product.warnings) &&
+    product.warnings.every(warning => typeof warning === 'string')
+}
+
 export default function ScannerModule1() {
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   const [pollCount, setPollCount] = useState(0)
@@ -111,6 +123,11 @@ export default function ScannerModule1() {
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewError, setReviewError] = useState('')
   const [selectionBusy, setSelectionBusy] = useState(false)
+  const pendingReviewIds = useRef(new Set<string>())
+  const reviewSelectionQueue = useRef<Promise<void>>(Promise.resolve())
+  const reviewNeedsRefresh = useRef(false)
+  const [pendingReviewSelections, setPendingReviewSelections] = useState<Record<string, boolean>>({})
+  const [loadedReviewKey, setLoadedReviewKey] = useState('')
   const [photoOcrBusy,setPhotoOcrBusy] = useState(false)
   const [photoOcrProgress,setPhotoOcrProgress] = useState(0)
   const [photoOcrResult,setPhotoOcrResult] = useState('')
@@ -123,31 +140,18 @@ export default function ScannerModule1() {
   const [editorSelected, setEditorSelected] = useState(false)
   const [editorBusy, setEditorBusy] = useState(false)
   const [editorError, setEditorError] = useState('')
+  const pendingReviewCount = Object.keys(pendingReviewSelections).length
+  const reviewMutationBusy = pendingReviewCount > 0 || selectionBusy || photoOcrBusy || editorBusy
+  const reviewViewKey = JSON.stringify([reviewJob?.id, reviewFilter, reviewQuery])
+  const reviewSelectionDisabled = reviewLoading || loadedReviewKey !== reviewViewKey || selectionBusy || photoOcrBusy || editorBusy
+  const reviewActionsDisabled = reviewSelectionDisabled || pendingReviewCount > 0
 
   useEffect(() => {
-    let host: HTMLElement | null = null
-    const sync = () => {
-      const title = Array.from(document.querySelectorAll<HTMLElement>('.panel-page .page-title'))
-        .find((element) => element.querySelector('h1')?.textContent?.trim() === 'Produtos')
-      if (!title) {
-        if (host) host.remove()
-        host = null
-        setSlot(null)
-        return
-      }
-      const actions = title.querySelector<HTMLElement>('.page-title-actions') || title
-      if (host?.isConnected && host.parentElement === actions) return
-      host?.remove()
-      host = document.createElement('span')
-      host.className = 'scanner-entry-slot'
-      const primaryAction = actions.querySelector(':scope > .primary-action')
-      if (primaryAction) actions.insertBefore(host, primaryAction)
-      else actions.appendChild(host)
-      setSlot(host)
-    }
+    // React owns these stable portal targets, including on initial navigation.
+    const sync = () => setSlot(document.querySelector<HTMLElement>('.svx-products__top-actions > .scanner-entry-slot'))
     sync()
     window.addEventListener('shopvax:products-ready', sync)
-    return () => { window.removeEventListener('shopvax:products-ready', sync); host?.remove() }
+    return () => window.removeEventListener('shopvax:products-ready', sync)
   }, [])
   useEffect(() => {
     const onVisibility = () => setVisible(document.visibilityState === 'visible')
@@ -161,8 +165,16 @@ export default function ScannerModule1() {
     return () => window.removeEventListener('shopvax:active-catalog',onCatalog)
   }, [])
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('shopvax:scanner-visibility', { detail: { open } }))
-  }, [open])
+    window.dispatchEvent(new CustomEvent('shopvax:scanner-visibility', { detail: { open, mode, reviewBusy: reviewMutationBusy } }))
+  }, [open, mode, reviewMutationBusy])
+
+  // The publication button uses the same confirmed job totals as the scanner.
+  useEffect(() => {
+    if (reviewJob) setJobs(current => current.map(job => job.id === reviewJob.id ? reviewJob : job))
+  }, [reviewJob])
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('shopvax:scanner-jobs-changed', { detail: { jobs } }))
+  }, [jobs])
 
   useEffect(() => {
     if (!open) return
@@ -181,7 +193,6 @@ export default function ScannerModule1() {
       if (sequence !== jobsRequestSequence.current) return
       setJobs(result.jobs)
       setScannerState(result.scanner || null)
-      window.dispatchEvent(new CustomEvent('shopvax:scanner-jobs-changed', { detail: { jobs: result.jobs } }))
     } catch (err) {
       if (!quiet && sequence === jobsRequestSequence.current) {
         setError(err instanceof Error ? err.message : 'Não foi possível carregar as importações.')
@@ -193,30 +204,38 @@ export default function ScannerModule1() {
 
   const loadReview = async (
     jobId: string,
-    options: { offset?: number; filter?: 'all' | 'alerts' | 'selected'; q?: string } = {},
+    options: { offset?: number; filter?: 'all' | 'alerts' | 'selected'; q?: string; preserveError?: boolean } = {},
   ) => {
     // A previous catalog or search response must never overwrite the active
     // catalog's title, totals, rows or pagination.
-    if (activeReviewJobId.current !== jobId) return
+    if (activeReviewJobId.current !== jobId || pendingReviewIds.current.size) return
     const requestSequence = ++reviewRequestSequence.current
+    const filter = options.filter ?? reviewFilter
+    const q = options.q ?? reviewQuery
     setReviewLoading(true)
-    setReviewError('')
+    if (!options.preserveError) setReviewError('')
     try {
       const result = await api.reviewImportProducts(jobId, {
         limit: reviewPagination.limit,
         offset: options.offset ?? reviewPagination.offset,
-        filter: options.filter ?? reviewFilter,
-        q: options.q ?? reviewQuery,
+        filter,
+        q,
       })
       if (requestSequence !== reviewRequestSequence.current || activeReviewJobId.current !== jobId) return
-      if (result.job.id !== jobId) throw new Error('O servidor retornou uma importação diferente da solicitada.')
-      if (result.summary.total_count < result.pagination.total) {
+      if (result?.job?.id !== jobId) throw new Error('O servidor retornou uma importação diferente da solicitada.')
+      if (!Array.isArray(result.products) || !result.products.every(validReviewProduct) || !result.summary || !result.pagination) {
+        throw new Error('O servidor retornou dados de revisão incompletos.')
+      }
+      if (!Number.isInteger(result.summary.total_count) || !Number.isInteger(result.summary.selected_count) ||
+          result.summary.selected_count < 0 || result.summary.selected_count > result.summary.total_count ||
+          result.summary.total_count < result.pagination.total) {
         throw new Error('Os totais da revisão estão inconsistentes. Atualize a importação antes de publicar.')
       }
       setReviewJob(result.job)
       setReviewProducts(result.products)
       setReviewSummary(result.summary)
       setReviewPagination(result.pagination)
+      setLoadedReviewKey(JSON.stringify([jobId, filter, q]))
     } catch (err) {
       if (requestSequence === reviewRequestSequence.current && activeReviewJobId.current === jobId) {
         setReviewError(err instanceof Error ? err.message : 'Não foi possível carregar a revisão.')
@@ -247,6 +266,8 @@ export default function ScannerModule1() {
   }, [reviewFilter, reviewQuery])
 
   const show = () => {
+    if (pendingReviewIds.current.size) return
+    setLoadedReviewKey('')
     activeReviewJobId.current = null
     reviewRequestSequence.current += 1
     setReviewSummary(null)
@@ -395,6 +416,8 @@ export default function ScannerModule1() {
   }
 
   const openReview = async (job: ImportJob) => {
+    if (pendingReviewIds.current.size) return
+    setLoadedReviewKey('')
     activeReviewJobId.current = job.id
     reviewRequestSequence.current += 1
     setReviewProducts([])
@@ -410,7 +433,17 @@ export default function ScannerModule1() {
     await loadReview(job.id, { offset: 0, filter: 'all', q: '' })
   }
 
+  const closeScanner = () => {
+    if (pendingReviewIds.current.size || selectionBusy || photoOcrBusy || editorBusy) return
+    activeReviewJobId.current = null
+    reviewRequestSequence.current += 1
+    setLoadedReviewKey('')
+    setOpen(false)
+  }
+
   const backToImports = () => {
+    if (pendingReviewIds.current.size || selectionBusy || photoOcrBusy || editorBusy) return
+    setLoadedReviewKey('')
     activeReviewJobId.current = null
     reviewRequestSequence.current += 1
     setReviewLoading(false)
@@ -422,21 +455,56 @@ export default function ScannerModule1() {
     void loadJobs()
   }
 
-  const toggleProduct = async (product: ImportReviewProduct) => {
-    if (!reviewJob) return
-    setReviewError('')
-    try {
-      const result = await api.updateImportReviewProduct(reviewJob.id, product.id, { selected: !product.selected })
-      setReviewProducts((current) => current.map((item) => item.id === product.id ? result.product : item))
-      setReviewSummary(result.summary)
-      setReviewJob(result.job)
-    } catch (err) {
-      setReviewError(err instanceof Error ? err.message : 'Não foi possível alterar a seleção.')
+  const toggleProduct = (product: ImportReviewProduct) => {
+    if (!reviewJob || reviewSelectionDisabled || activeReviewJobId.current !== reviewJob.id || pendingReviewIds.current.has(product.id)) return
+    const jobId = reviewJob.id
+    const selected = !product.selected
+    if (!pendingReviewIds.current.size) {
+      setReviewError('')
+      reviewNeedsRefresh.current = false
     }
+    pendingReviewIds.current.add(product.id)
+    // Show the intended selection immediately; the last confirmed data stays intact on error.
+    setPendingReviewSelections(current => ({ ...current, [product.id]: selected }))
+    const save = async () => {
+      try {
+        if (activeReviewJobId.current !== jobId) return
+        const result = await api.updateImportReviewProduct(jobId, product.id, { selected })
+        if (activeReviewJobId.current !== jobId) return
+        if (result?.job?.id !== jobId || !validReviewProduct(result.product) || result.product.id !== product.id || result.product.selected !== selected ||
+            !result.summary || !Number.isInteger(result.summary.total_count) ||
+            !Number.isInteger(result.summary.selected_count) || result.summary.selected_count < 0 ||
+            result.summary.selected_count > result.summary.total_count) {
+          throw new Error('O servidor não confirmou a seleção deste produto.')
+        }
+        setReviewProducts(current => current.map(item => item.id === product.id ? result.product : item))
+        setReviewSummary(result.summary)
+        setReviewJob(result.job)
+      } catch (err) {
+        if (activeReviewJobId.current === jobId) {
+          reviewNeedsRefresh.current = true
+          setReviewError(product.data.name + ': ' + (err instanceof Error ? err.message : 'Não foi possível alterar a seleção.'))
+        }
+      } finally {
+        pendingReviewIds.current.delete(product.id)
+        setPendingReviewSelections(current => {
+          const next = { ...current }
+          delete next[product.id]
+          return next
+        })
+        // Refresh the filtered list only after all pending selections are confirmed; no stale GET can overwrite them.
+        if (!pendingReviewIds.current.size && activeReviewJobId.current === jobId && (reviewFilter === 'selected' || reviewNeedsRefresh.current)) {
+          reviewNeedsRefresh.current = false
+          await loadReview(jobId, { offset: reviewFilter === 'selected' ? 0 : reviewPagination.offset, preserveError: true })
+        }
+      }
+    }
+    // Distinct products may be clicked rapidly, but writes and summary updates are processed in order.
+    reviewSelectionQueue.current = reviewSelectionQueue.current.then(save, save)
   }
 
   const reprocessPhotoLabels = async () => {
-    if (!reviewJob || photoOcrBusy) return
+    if (!reviewJob || reviewActionsDisabled || pendingReviewIds.current.size) return
     const jobId=reviewJob.id
     setPhotoOcrBusy(true)
     setPhotoOcrProgress(0)
@@ -469,7 +537,7 @@ export default function ScannerModule1() {
   }
 
   const bulkSelection = async (action: 'ready' | 'none') => {
-    if (!reviewJob) return
+    if (!reviewJob || reviewActionsDisabled || pendingReviewIds.current.size) return
     setSelectionBusy(true)
     setReviewError('')
     try {
@@ -485,6 +553,7 @@ export default function ScannerModule1() {
   }
 
   const startEdit = (product: ImportReviewProduct) => {
+    if (reviewActionsDisabled || pendingReviewIds.current.size) return
     setEditing(product)
     setDraft(cloneReviewData(product.data))
     setEditorSelected(product.selected)
@@ -546,12 +615,12 @@ export default function ScannerModule1() {
 
     {open && createPortal(
       <div className="scanner-modal-layer" role="dialog" aria-modal="true" aria-labelledby="scanner-title">
-        <button className="scanner-modal-backdrop" aria-label="Fechar" onClick={() => { activeReviewJobId.current = null; reviewRequestSequence.current += 1; setOpen(false) }} />
+        <button type="button" className="scanner-modal-backdrop" aria-label="Fechar" disabled={reviewMutationBusy} onClick={closeScanner} />
 
         {mode === 'scan' ? <section className="scanner-modal">
           <header>
             <div><span>Migração de catálogo</span><h2 id="scanner-title">Importar catálogo</h2></div>
-            <button type="button" onClick={() => setOpen(false)}><X size={20} /></button>
+            <button type="button" onClick={closeScanner}><X size={20} /></button>
           </header>
           <form onSubmit={submit}>
             <div className="scanner-source-tabs" role="group" aria-label="Origem do catálogo">
@@ -663,10 +732,10 @@ export default function ScannerModule1() {
         </section> : <section className="scanner-modal scanner-modal--review">
           <header>
             <div className="scanner-review-heading">
-              <button type="button" className="scanner-back" onClick={backToImports}><ArrowLeft size={17} /> Importações</button>
+              <button type="button" className="scanner-back" disabled={reviewMutationBusy} onClick={backToImports}><ArrowLeft size={17} /> Importações</button>
               <div><span>Revisão do catálogo</span><h2 id="scanner-title">{reviewJob?.source_host}</h2></div>
             </div>
-            <button type="button" onClick={() => setOpen(false)}><X size={20} /></button>
+            <button type="button" aria-label="Fechar revisão" disabled={reviewMutationBusy} onClick={closeScanner}><X size={20} /></button>
           </header>
 
           <div className="scanner-review-body">
@@ -679,21 +748,21 @@ export default function ScannerModule1() {
 
             {reviewJob && ['google-photos','image-link'].includes(reviewJob.platform) && <div className="scanner-review-ocr-action">
               <span>As etiquetas nas fotos podem conter nome, preço e quantidade. Revise os dados reconhecidos antes de publicar.</span>
-              <button type="button" disabled={photoOcrBusy} onClick={() => void reprocessPhotoLabels()}>
+              <button type="button" disabled={reviewActionsDisabled} onClick={() => void reprocessPhotoLabels()}>
                 <Search size={15}/>
                 {photoOcrBusy ? 'Lendo etiquetas… '+photoOcrProgress+' foto(s)' : 'Ler nomes e preços das fotos'}
               </button>
             </div>}
             <div className="scanner-review-toolbar">
-              <label className="scanner-review-search"><Search size={16} /><input value={reviewQuery} onChange={(event) => setReviewQuery(event.target.value)} placeholder="Buscar nome, SKU ou categoria" /></label>
+              <label className="scanner-review-search"><Search size={16} /><input value={reviewQuery} disabled={reviewMutationBusy} onChange={(event) => setReviewQuery(event.target.value)} placeholder="Buscar nome, SKU ou categoria" /></label>
               <div className="scanner-review-filters">
-                <button type="button" data-active={reviewFilter === 'all'} onClick={() => setReviewFilter('all')}>Todos</button>
-                <button type="button" data-active={reviewFilter === 'alerts'} onClick={() => setReviewFilter('alerts')}>Com alerta</button>
-                <button type="button" data-active={reviewFilter === 'selected'} onClick={() => setReviewFilter('selected')}>Selecionados</button>
+                <button type="button" data-active={reviewFilter === 'all'} disabled={reviewMutationBusy} onClick={() => setReviewFilter('all')}>Todos</button>
+                <button type="button" data-active={reviewFilter === 'alerts'} disabled={reviewMutationBusy} onClick={() => setReviewFilter('alerts')}>Com alerta</button>
+                <button type="button" data-active={reviewFilter === 'selected'} disabled={reviewMutationBusy} onClick={() => setReviewFilter('selected')}>Selecionados</button>
               </div>
               <div className="scanner-review-bulk">
-                <button type="button" disabled={selectionBusy} onClick={() => void bulkSelection('ready')}><CheckCircle2 size={15} /> Selecionar sem alertas</button>
-                <button type="button" disabled={selectionBusy} onClick={() => void bulkSelection('none')}>Limpar seleção</button>
+                <button type="button" disabled={reviewActionsDisabled} onClick={() => void bulkSelection('ready')}><CheckCircle2 size={15} /> Selecionar sem alertas</button>
+                <button type="button" disabled={reviewActionsDisabled} onClick={() => void bulkSelection('none')}>Limpar seleção</button>
               </div>
             </div>
 
@@ -705,19 +774,21 @@ export default function ScannerModule1() {
               {!reviewLoading && !reviewProducts.length ? <div className="scanner-review-empty">Nenhum produto encontrado neste filtro.</div> : null}
               {reviewProducts.map((product) => {
                 const image = product.data.media_url || product.data.images?.[0] || ''
-                return <article key={product.id} className="scanner-review-product" data-selected={product.selected}>
-                  <label className="scanner-review-check" title={product.selected ? 'Remover da importação' : 'Selecionar para importação'}>
-                    <input type="checkbox" checked={product.selected} onChange={() => void toggleProduct(product)} />
+                const pending = Object.prototype.hasOwnProperty.call(pendingReviewSelections, product.id)
+                const checked = pending ? pendingReviewSelections[product.id] : product.selected
+                return <article key={product.id} className="scanner-review-product" data-selected={checked}>
+                  <label className="scanner-review-check" title={pending ? 'Salvando seleção…' : checked ? 'Remover da importação' : 'Selecionar para importação'} aria-busy={pending}>
+                    <input type="checkbox" aria-label={'Selecionar ' + (product.data.name || 'produto sem nome')} checked={checked} disabled={pending || reviewSelectionDisabled} onChange={() => toggleProduct(product)} />
                     <span><Check size={13} /></span>
                   </label>
                   <div className="scanner-review-thumb">{image ? <img src={image} alt="" loading="lazy" /> : <span>Sem foto</span>}</div>
                   <div className="scanner-review-product-copy">
                     <div><strong>{product.data.name || 'Produto sem nome'}</strong>{product.edited && <em>Editado</em>}</div>
                     <small>{product.data.sku || 'Sem SKU'} · {product.data.category || 'Sem categoria'}</small>
-                    <b>{product.data.price != null ? product.data.price.toLocaleString('pt-BR', { style: 'currency', currency: product.data.currency || 'BRL' }) : 'Preço não encontrado'}</b>
+                    <b>{formatReviewPrice(product.data)}</b>
                     {product.warnings.length > 0 ? <div className="scanner-review-warnings">{product.warnings.map((warning) => <span key={warning}><AlertTriangle size={11} /> {warningLabels[warning] || warning}</span>)}</div> : <div className="scanner-review-ready"><CheckCircle2 size={12} /> Pronto para importar</div>}
                   </div>
-                  <button type="button" className="scanner-review-edit" onClick={() => startEdit(product)}><Edit3 size={15} /> Editar</button>
+                  <button type="button" className="scanner-review-edit" disabled={reviewActionsDisabled} onClick={() => startEdit(product)}><Edit3 size={15} /> Editar</button>
                 </article>
               })}
             </div>
@@ -725,10 +796,11 @@ export default function ScannerModule1() {
             <div className="scanner-review-footer">
               <small>{reviewStart}–{reviewEnd} de {reviewPagination.total}</small>
               <div>
-                <button type="button" disabled={reviewLoading || reviewPagination.offset === 0} onClick={() => reviewJob && void loadReview(reviewJob.id, { offset: Math.max(0, reviewPagination.offset - reviewPagination.limit) })}><ChevronLeft size={16} /> Anterior</button>
-                <button type="button" disabled={reviewLoading || reviewPagination.offset + reviewPagination.limit >= reviewPagination.total} onClick={() => reviewJob && void loadReview(reviewJob.id, { offset: reviewPagination.offset + reviewPagination.limit })}>Próxima <ChevronRight size={16} /></button>
+                <button type="button" disabled={reviewActionsDisabled || reviewPagination.offset === 0} onClick={() => reviewJob && void loadReview(reviewJob.id, { offset: Math.max(0, reviewPagination.offset - reviewPagination.limit) })}><ChevronLeft size={16} /> Anterior</button>
+                <button type="button" disabled={reviewActionsDisabled || reviewPagination.offset + reviewPagination.limit >= reviewPagination.total} onClick={() => reviewJob && void loadReview(reviewJob.id, { offset: reviewPagination.offset + reviewPagination.limit })}>Próxima <ChevronRight size={16} /></button>
               </div>
-              <p>Nesta etapa nada é publicado na loja. A seleção fica salva para a próxima fase da importação.</p>
+              <p role="status">{pendingReviewCount ? 'Salvando seleção de ' + pendingReviewCount + ' produto(s)…' : 'Nesta etapa nada é publicado na loja. A seleção fica salva para a próxima fase da importação.'}</p>
+              <span className="scanner-review-publish-slot" />
             </div>
           </div>
         </section>}

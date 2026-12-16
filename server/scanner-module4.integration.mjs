@@ -143,6 +143,37 @@ response = await api(`/api/admin/imports/${jobId}/review/${camisa.id}`, cookieA,
 assert.equal(response.status, 200)
 payload = await response.json()
 assert.equal(payload.summary.selected_count, 1)
+assert.equal(payload.product.edited, false, 'Marcar ou desmarcar não deve criar uma revisão manual')
+assert.equal(payload.product.review_updated_at, camisa.review_updated_at)
+assert.deepEqual(payload.product.data, camisa.data, 'Seleção preserva todos os dados normalizados')
+assert.deepEqual(payload.product.warnings, camisa.warnings)
+assert.equal(payload.product.confidence, camisa.confidence)
+assert.equal(payload.summary.review_changed_count, 1, 'Somente o produto editado manualmente conta como revisão')
+
+response = await api(`/api/admin/imports/${jobId}/review/${camisa.id}`, cookieA, {
+  method: 'PATCH', body: JSON.stringify({ selected: true }),
+})
+assert.equal(response.status, 200)
+payload = await response.json()
+assert.equal(payload.product.edited, false)
+assert.deepEqual(payload.product.data, camisa.data)
+assert.equal(payload.summary.selected_count, 2)
+
+// A previously edited product must also retain the actual edit and its timestamp.
+const beforeToggle = (await (await api(`/api/admin/imports/${jobId}/review?limit=10`, cookieA)).json()).products.find(item => item.id === bolsa.id)
+for (const selected of [false, true]) {
+  response = await api(`/api/admin/imports/${jobId}/review/${bolsa.id}`, cookieA, {
+    method: 'PATCH', body: JSON.stringify({ selected }),
+  })
+  assert.equal(response.status, 200)
+  payload = await response.json()
+  assert.equal(payload.product.selected, selected)
+  assert.equal(payload.product.edited, true)
+  assert.equal(payload.product.review_updated_at, beforeToggle.review_updated_at)
+  assert.deepEqual(payload.product.data, beforeToggle.data)
+  assert.deepEqual(payload.product.warnings, beforeToggle.warnings)
+  assert.equal(payload.product.confidence, beforeToggle.confidence)
+}
 
 response = await api(`/api/admin/imports/${jobId}/review-selection`, cookieA, {
   method: 'PATCH',

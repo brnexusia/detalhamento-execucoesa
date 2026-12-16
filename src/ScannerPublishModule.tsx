@@ -58,6 +58,9 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export default function ScannerPublishModule() {
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   const [scannerOpen, setScannerOpen] = useState(false)
+  const [reviewSlot, setReviewSlot] = useState<HTMLElement | null>(null)
+  const [scannerReviewOpen, setScannerReviewOpen] = useState(false)
+  const [scannerReviewBusy, setScannerReviewBusy] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
   const [pollCount, setPollCount] = useState(0)
   const [jobs, setJobs] = useState<Job[]>([])
@@ -92,30 +95,16 @@ export default function ScannerPublishModule() {
   }
 
   useEffect(() => {
-    let host: HTMLElement | null = null
-    const sync = () => {
-      const title = Array.from(document.querySelectorAll<HTMLElement>('.panel-page .page-title'))
-        .find((element) => element.querySelector('h1')?.textContent?.trim() === 'Produtos')
-      // Scanner visibility is delivered by an explicit event, not a global DOM rescan.
-      if (!title) {
-        host?.remove()
-        host = null
-        setSlot(null)
-        return
-      }
-      if (!host?.isConnected || host.parentElement !== title) {
-        host?.remove()
-        host = document.createElement('span')
-        host.className = 'scanner-publish-slot'
-        const scannerEntry = title.querySelector('.scanner-entry-slot')
-        if (scannerEntry?.nextSibling) title.insertBefore(host, scannerEntry.nextSibling)
-        else title.appendChild(host)
-        setSlot(host)
-      }
-    }
+    // The target is declared by Products; never insert a node into React-managed DOM.
+    const sync = () => setSlot(document.querySelector<HTMLElement>('.svx-products__top-actions > .scanner-publish-slot'))
     sync()
     const onScannerVisibility = (event: Event) => {
-      setScannerOpen(Boolean((event as CustomEvent<{ open: boolean }>).detail?.open))
+      const detail = (event as CustomEvent<{ open: boolean; mode?: string; reviewBusy?: boolean }>).detail
+      setScannerOpen(Boolean(detail?.open))
+      const reviewing = Boolean(detail?.open && detail.mode === 'review')
+      setScannerReviewOpen(reviewing)
+      setReviewSlot(reviewing ? document.querySelector<HTMLElement>('.scanner-review-publish-slot') : null)
+      setScannerReviewBusy(Boolean(detail?.open && detail.reviewBusy))
     }
     const onScannerJobs = (event: Event) => {
       const next = (event as CustomEvent<{ jobs: Job[] }>).detail?.jobs
@@ -128,7 +117,6 @@ export default function ScannerPublishModule() {
       window.removeEventListener('shopvax:products-ready', sync)
       window.removeEventListener('shopvax:scanner-visibility', onScannerVisibility)
       window.removeEventListener('shopvax:scanner-jobs-changed', onScannerJobs)
-      host?.remove()
     }
   }, [])
 
@@ -244,6 +232,7 @@ export default function ScannerPublishModule() {
   }, [open, readyJobs])
 
   const show = () => {
+    if (scannerReviewBusy) return
     setError('')
     setSuccess(null)
     setOpen(true)
@@ -251,6 +240,7 @@ export default function ScannerPublishModule() {
   }
 
   const publish = async (job: Job) => {
+    if (scannerReviewBusy) return
     const catalogId = destinations[job.id] || ''
     if (!catalogId || !catalogs.some(c => c.id === catalogId)) {
       setError('Escolha um catálogo de destino válido antes de publicar os produtos.')
@@ -277,7 +267,7 @@ export default function ScannerPublishModule() {
     .map(job=>publishProgress[job.id])
     .find(progress=>progress && ['queued','running'].includes(progress.state))
   const action = readyTotal > 0
-    ? <button type="button" className="scanner-publish-entry" onClick={show}>
+    ? <button type="button" className="scanner-publish-entry" disabled={scannerReviewBusy} onClick={show}>
         <PackageCheck size={17} />
         {activeProgress
           ? `Importando catálogo · ${activeProgress.percent}%`
@@ -287,7 +277,8 @@ export default function ScannerPublishModule() {
 
   return <>
     {slot && action ? createPortal(action, slot) : null}
-    {scannerOpen && action ? createPortal(<div className="scanner-publish-floating">{action}</div>, document.body) : null}
+    {scannerReviewOpen && reviewSlot && action ? createPortal(action, reviewSlot) : null}
+    {scannerOpen && !scannerReviewOpen && action ? createPortal(<div className="scanner-publish-floating">{action}</div>, document.body) : null}
 
     {open && createPortal(
       <div className="scanner-publish-layer" role="dialog" aria-modal="true" aria-labelledby="scanner-publish-title">
@@ -368,7 +359,7 @@ export default function ScannerPublishModule() {
                       </small>
                     )}
                     <button type="button"
-                      disabled={Boolean(busyId) || !destinations[job.id] || !catalogs.some(c=>c.id===destinations[job.id]) ||
+                      disabled={scannerReviewBusy || Boolean(busyId) || !destinations[job.id] || !catalogs.some(c=>c.id===destinations[job.id]) ||
                         ['queued','running'].includes(publishProgress[job.id]?.state||'') ||
                         (job.platform === 'pdf' && previews[job.id]?.mode !== (modes[job.id] || 'separate'))}
                       onClick={() => void publish(job)}>
