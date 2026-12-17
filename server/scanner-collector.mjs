@@ -614,6 +614,15 @@ function braavoCategoryUrl(input, baseUrl) {
   return url.toString()
 }
 
+function braavoCategoryIdentity(categoryUrl) {
+  if (!categoryUrl) return ''
+  const path = new URL(categoryUrl).pathname
+  // Braavo keeps the category's numeric ID even when the merchant changes
+  // the human-readable slug. Treat historical URL aliases as one category.
+  const id = /^\/cat\/(\d+)\//i.exec(path)?.[1]
+  return id ? 'cat:' + id : 'path:' + path.toLowerCase()
+}
+
 function braavoProductUrl(input, baseUrl) {
   const absolute = absoluteUrl(input, baseUrl)
   const resolved = absolute && sameOriginUrl(absolute, new URL(baseUrl).origin)
@@ -638,7 +647,7 @@ function braavoPageInfo(html, baseUrl, categoryUrl = null) {
     const category = braavoCategoryUrl(href, baseUrl)
     if (category) {
       categories.add(category)
-      if (category === categoryUrl) {
+      if (braavoCategoryIdentity(category) === braavoCategoryIdentity(categoryUrl)) {
         const page = Number(new URL(href, baseUrl).searchParams.get('atual') || 0)
         if (Number.isSafeInteger(page) && page > 0) {
           paginationSeen = true
@@ -670,10 +679,17 @@ function braavoDetailProduct(html, productUrl) {
   // product JSON-LD as if it were the model advertised by this URL.
   const product = products.length === 1 ? products[0] : matching.length === 1 ? matching[0] : null
   if (!product || !String(product.title || '').trim()) return null
-  const body = $('body').text().replace(/\s+/g, ' ')
+  // Cheerio's .text() concatenates adjacent element texts (e.g. "VCódigo").
+  // Join text nodes with spaces and exclude script/stylesheet metadata.
+  const bodyNode = $('body').clone()
+  bodyNode.find('script,style,noscript,template').remove()
+  const body = bodyNode.find('*').addBack().contents()
+    .filter((_index, node) => node.type === 'text')
+    .map((_index, node) => node.data || '').get().join(' ').replace(/\s+/g, ' ')
   const code = /\bC[óo]digo\s*[:#]?\s*(\d{1,30})\b/i.exec(body)?.[1] ||
     $('.js-tail-etapa-variacao-1-input[data-produto-id]').first().attr('data-produto-id') || ''
-  const reference = /\bRefer[êe]ncia\s*[:#]?\s*([\p{L}\d][\p{L}\d._/-]{0,79})/iu.exec(body)?.[1] || ''
+  const rawReference = /\bRefer[êe]ncia\s*[:#]?\s*([\p{L}\d][\p{L}\d._/-]{0,79})/iu.exec(body)?.[1] || ''
+  const reference = /\d/.test(rawReference) ? rawReference : ''
   // Preserve the original identifiers separately from the commercial SKU.
   return { ...product, source_url: productUrl, source: 'braavo-html',
     external_id: product.external_id || code, source_code: code, source_reference: reference, sku: product.sku || reference }
@@ -694,8 +710,9 @@ async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink,
   }
   const enqueue = (info) => {
     for (const url of info.categories) {
-      if (discoveredCategories.has(url)) continue
-      discoveredCategories.add(url)
+      const identity = braavoCategoryIdentity(url)
+      if (discoveredCategories.has(identity)) continue
+      discoveredCategories.add(identity)
       categoryQueue.push(url)
     }
     for (const url of info.products) modelUrls.add(url)
@@ -727,24 +744,27 @@ async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink,
   // silently shrink on a failed request or when two categories share models.
   for (let cursor = 0; cursor < categoryQueue.length; cursor += 1) {
     const category = categoryQueue[cursor]
+    let canonicalCategory = category
     let lastPage = 1
     const signatures = new Set()
     let categoryComplete = true
     for (let page = 1; page <= lastPage; page += 1) {
-      const url = new URL(category)
+      const url = new URL(canonicalCategory)
       if (page > 1) url.searchParams.set('atual', String(page))
       try {
         const currentCategory = braavoCategoryUrl(rootResponse.url, rootResponse.url)
         const currentPage = Number(new URL(rootResponse.url).searchParams.get('atual') || 1)
-        const response = currentCategory === category && currentPage === page &&
+        const response = braavoCategoryIdentity(currentCategory) === braavoCategoryIdentity(category) && currentPage === page &&
           [...new URL(rootResponse.url).searchParams.keys()].every(key => key === 'atual')
           ? rootResponse : await read(url.toString(), 'categoria/página ' + page)
         const actualUrl = response.url || url.toString()
-        if (braavoCategoryUrl(actualUrl, actualUrl) !== category ||
+        const actualCategory = braavoCategoryUrl(actualUrl, actualUrl)
+        if (braavoCategoryIdentity(actualCategory) !== braavoCategoryIdentity(category) ||
             Number(new URL(actualUrl).searchParams.get('atual') || 1) !== page) {
           throw new Error('Braavo: categoria ou página solicitada redirecionou para um endereço diferente.')
         }
-        const info = braavoPageInfo(response.body, actualUrl, category)
+        canonicalCategory = actualCategory
+        const info = braavoPageInfo(response.body, actualUrl, canonicalCategory)
         lastPage = Math.max(lastPage, info.maxPage)
         if (!info.products.length) {
           if (page > 1 || lastPage > 1 || !info.emptyCategory) throw new Error('Braavo: página esperada sem produtos verificáveis.')

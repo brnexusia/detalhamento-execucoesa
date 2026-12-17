@@ -14,19 +14,20 @@ const jumpsuits='/c/macacao'
 const accessories='/cat/23/acessorios'
 const empty='/cat/50/blusa-morcego'
 const nested='/cat/17/blusa-manga-3-4'
+const oldNested='/cat/17/blusas'
 const pathOf=i=>i===44?'/p/blusaluizadecotev':'/p/modelo-'+i
 const a=(href,label='Produto')=>'<a href="'+href+'">'+label+'</a>'
 const range=(first,last)=>Array.from({length:last-first+1},(_,i)=>first+i)
 const cards=(ids,colors=1)=>ids.flatMap(i=>range(1,colors).map(color=>a(pathOf(i)+'#v'+color))).join('')
 const pages=(cat,values)=>values.map(page=>a(cat+'?atual='+page,String(page))).join('')
 const nav=[listing,sale,upper,lower,dresses,jumpsuits,accessories,empty,'/c/blog','/pag/2/duvidas'].map(p=>a(p)).join('')
-const html=(body)=>'<html><body>'+body+'</body></html>'
+const html=(body)=>'<html><body><img src="https://static1.braavo.com.br/logo.png">'+body+'</body></html>'
 const fixtures=new Map()
 fixtures.set('/',html('<img src="https://thumb.braavo.me/logo.png">'+nav+cards([1],2)+a('https://other.example/cat/99/other')))
 fixtures.set(listing,html(nav+cards(range(1,18),3)+pages(listing,[1,2])))
 fixtures.set(listing+'?atual=2',html(nav+cards(range(19,37),3)+pages(listing,[1,2,3])))
 fixtures.set(listing+'?atual=3',html(nav+cards(range(34,43),4)+pages(listing,[2,3])))
-fixtures.set(sale,html(nav+cards(range(44,65),2)+a(nested+'?ordem=menor-preco')+pages(sale,[1])))
+fixtures.set(sale,html(nav+cards(range(44,65),2)+a(oldNested+'?ordem=menor-preco')+a(nested)+pages(sale,[1])))
 fixtures.set(upper,html(nav+cards([...range(1,10),...range(68,75)])+pages(upper,[1])))
 fixtures.set(lower,html(nav+cards([1,5,66,67])+pages(lower,[1])))
 fixtures.set(dresses,html(nav+cards([12,76])))
@@ -51,6 +52,7 @@ function requestFixture(overrides=new Map(), visited=[]){
     const url=new URL(String(input));const path=url.pathname+url.search
     visited.push(path)
     assert.equal(url.origin,root,'never leave the source origin')
+    if(path===oldNested)return{status:200,ok:true,url:root+nested,contentType:'text/html',headers:{},body:fixtures.get(nested)}
     const body=overrides.has(path)?overrides.get(path):fixtures.get(path)
     if(typeof body==='number'||body===undefined)return{status:body||404,ok:false,url:url.toString(),contentType:'text/html',headers:{},body:''}
     return{status:200,ok:true,url:url.toString(),contentType:'text/html',headers:{},body}
@@ -69,7 +71,8 @@ test('SW-shaped catalog: discover 79 models rather than the 43 in Todos os produ
   assert.equal(new Set(result.candidates.map(p=>p.source_url)).size,79)
   assert.equal(visited.filter(p=>p.startsWith('/p/')).length,79,'each model is downloaded only once')
   assert.ok(visited.includes(listing+'?atual=3'),'pagination grows as more pages are discovered')
-  assert.ok(visited.includes(nested),'discover new category links on deeper pages')
+  assert.ok(visited.includes(oldNested),'discover new category links on deeper pages')
+  assert.ok(!visited.includes(nested),'old and new slug aliases with the same ID are counted only once')
   assert.ok(!visited.includes('/c/blog'),'editorial routes are not product categories')
   const luiza=result.candidates.find(p=>p.source_url.endsWith('/p/blusaluizadecotev'))
   assert.equal(luiza.title,'Blusa Luiza Decote V')
@@ -82,7 +85,7 @@ test('SW-shaped catalog: discover 79 models rather than the 43 in Todos os produ
 })
 test('category-scoped URL still discovers the rest of the storefront',async()=>{
   const visited=[];const result=await collectCatalog(root+sale,{request:requestFixture(new Map(),visited),requestMaxAttempts:1})
-  assert.equal(result.candidateCount,79);assert.equal(result.complete,true);assert.ok(visited.includes('/'))
+  assert.equal(result.platform,'braavo');assert.equal(result.candidateCount,79);assert.equal(result.complete,true);assert.ok(visited.includes('/'))
 })
 test('streaming preserves all unique models without retaining candidates in memory',async()=>{
   const batches=[];const result=await scan(requestFixture(),{collectInMemory:false,onBatch:async rows=>batches.push(...rows)})
@@ -113,4 +116,15 @@ test('transient detail failure is retried before completion',async()=>{
     return request(input)
   },requestMaxAttempts:2,retrySleep:async()=>{}})
   assert.equal(attempts,2);assert.equal(result.complete,true);assert.equal(result.candidateCount,79)
+})
+
+test('a redirect to a different category ID is not accepted as a verified page',async()=>{
+  const request=requestFixture()
+  const result=await scan(async input=>{
+    if(String(input)===root+oldNested)return{status:200,ok:true,url:root+upper,contentType:'text/html',headers:{},body:fixtures.get(upper)}
+    return request(input)
+  })
+  assert.equal(result.complete,false)
+  assert.match(result.warnings.join(' '),/redirecionou/)
+  assert.throws(()=>requireCompleteCatalog(result))
 })
