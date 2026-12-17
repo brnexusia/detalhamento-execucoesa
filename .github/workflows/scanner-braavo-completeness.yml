@@ -1,0 +1,94 @@
+name: Scanner Braavo - catálogo completo
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'server/scanner-collector.mjs'
+      - 'server/scanner-normalizer.mjs'
+      - 'server/scanner-hooks.mjs'
+      - 'server/scanner-braavo-completeness.test.mjs'
+      - 'server/scanner-module4.integration.mjs'
+      - 'scripts/verify-braavo-swmoda-live.mjs'
+      - '.github/workflows/scanner-braavo-completeness.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server/scanner-collector.mjs'
+      - 'server/scanner-normalizer.mjs'
+      - 'server/scanner-hooks.mjs'
+      - 'server/scanner-braavo-completeness.test.mjs'
+      - 'server/scanner-module4.integration.mjs'
+      - 'scripts/verify-braavo-swmoda-live.mjs'
+      - '.github/workflows/scanner-braavo-completeness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scanner-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund --package-lock=false
+      - run: node --check server/scanner-hooks.mjs
+      - run: node --test server/scanner-braavo-completeness.test.mjs server/scanner-import-completeness.test.mjs server/scanner-review-lock-order.test.mjs
+      - run: npm run test:scanner:collector && npm run test:scanner:normalizer
+      - run: node --test server/scanner-full-platforms.test.mjs server/scanner-architecture-fingerprint.test.mjs server/scanner-platform-media-regression.test.mjs
+      - run: npm run build
+  scanner-review-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: atacado
+          POSTGRES_PASSWORD: atacado
+          POSTGRES_DB: atacado_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atacado -d atacado_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: test
+      SHOPVAX_TEST_BILLING_BYPASS: '1'
+      DATABASE_URL: postgresql://atacado:atacado@127.0.0.1:5432/atacado_test
+      PORT: 3000
+      BASE_URL: http://127.0.0.1:3000
+      SCANNER_WORKER_DISABLED: '1'
+      SHOPVAX_PLAN_LIMITS_DISABLED: '1'
+      SHOPVAX_SECURITY_RATE_LIMIT_DISABLED: '1'
+      SHOPVAX_IMPORT_MEDIA_REPAIR_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund --package-lock=false
+      - name: Start isolated API and database
+        run: |
+          npm start > /tmp/shopvax-braavo-db.log 2>&1 &
+          for i in $(seq 1 80); do
+            if curl -fsS http://127.0.0.1:3000/api/public/auth/google-config >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/shopvax-braavo-db.log
+          exit 1
+      - run: node server/scanner-module4.integration.mjs
+      - if: failure()
+        run: tail -120 /tmp/shopvax-braavo-db.log || true
+  swmoda-public-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund --package-lock=false
+      - name: Read-only SW Moda live verification
+        run: node scripts/verify-braavo-swmoda-live.mjs

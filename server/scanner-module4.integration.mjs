@@ -44,6 +44,8 @@ const fakeCollector = async () => ({
     {
       source_url: 'https://review.fixture.example/products/camisa',
       external_id: 'r-1',
+      source_code: '360',
+      source_reference: '3981',
       title: 'Camisa Linho',
       description: 'Camisa leve em linho.',
       sku: 'CL-01',
@@ -95,6 +97,15 @@ assert.ok(bolsa)
 assert.equal(camisa.selected, true)
 assert.equal(bolsa.selected, false)
 assert.ok(bolsa.warnings.includes('missing_price'))
+
+for (const query of ['360', '3981', 'r-1']) {
+  const searchResponse = await api(`/api/admin/imports/${jobId}/review?limit=10&q=${query}`, cookieA)
+  assert.equal(searchResponse.status, 200)
+  const found = await searchResponse.json()
+  assert.equal(found.pagination.total, 1, 'Pesquisa deve achar código/referência/ID original')
+  assert.equal(found.products[0].id, camisa.id)
+}
+
 
 response = await api(`/api/admin/imports/${jobId}/review/${bolsa.id}`, cookieA, {
   method: 'PATCH',

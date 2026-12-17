@@ -599,110 +599,238 @@ function linksFromHtml(html, baseUrl) {
 }
 
 
-function braavoCatalogUrl(html, baseUrl) {
-  const $ = load(String(html || ''))
-  let exact = ''
-  let fallback = ''
-  $('a[href]').each((_index, element) => {
-    const resolved = sameOriginUrl($(element).attr('href'), new URL(baseUrl).origin)
-    if (!resolved) return
-    const url = new URL(resolved)
-    const path = url.pathname.toLowerCase()
-    const label = $(element).text().replace(/\s+/g, ' ').trim().toLowerCase()
-    if (!exact && /\/cat\/\d+\/todos-os-produtos\/?$/.test(path)) exact = resolved
-    if (!fallback && /todos\s+os\s+produtos/.test(label) && /\/(?:cat|c)\//.test(path)) fallback = resolved
-  })
-  return exact || fallback
+// Braavo exposes category pages under /cat/<id>/<slug> and /c/<slug>.
+// "Todos os produtos" is a merchant-managed category, NOT the whole storefront.
+function braavoCategoryUrl(input, baseUrl) {
+  const absolute = absoluteUrl(input, baseUrl)
+  const resolved = absolute && sameOriginUrl(absolute, new URL(baseUrl).origin)
+  if (!resolved) return null
+  const url = new URL(resolved)
+  url.pathname = url.pathname.replace(/\/+$/, '')
+  if (!/^\/(?:cat\/\d+\/[^/]+|c\/[^/]+)$/i.test(url.pathname)) return null
+  if (/\/(?:blog|noticias|artigos)$/i.test(url.pathname)) return null
+  url.search = ''
+  url.hash = ''
+  return url.toString()
 }
 
-function braavoProductLinks(html, baseUrl) {
-  const $ = load(String(html || ''))
-  const origin = new URL(baseUrl).origin
-  const result = []
-  const seen = new Set()
-  $('a[href]').each((_index, element) => {
-    const resolved = sameOriginUrl($(element).attr('href'), origin)
-    if (!resolved) return
-    const url = new URL(resolved)
-    if (!/^\/p\/[^/]+\/?$/i.test(url.pathname)) return
-    url.search = ''
-    url.hash = ''
-    const value = url.toString()
-    if (seen.has(value)) return
-    seen.add(value)
-    result.push(value)
-  })
-  return result
+function braavoCategoryIdentity(categoryUrl) {
+  if (!categoryUrl) return ''
+  const path = new URL(categoryUrl).pathname
+  // Braavo keeps the category's numeric ID even when the merchant changes
+  // the human-readable slug. Treat historical URL aliases as one category.
+  const id = /^\/cat\/(\d+)\//i.exec(path)?.[1]
+  return id ? 'cat:' + id : 'path:' + path.toLowerCase()
 }
 
-function braavoMaxPage(html, baseUrl) {
+function braavoProductUrl(input, baseUrl) {
+  const absolute = absoluteUrl(input, baseUrl)
+  const resolved = absolute && sameOriginUrl(absolute, new URL(baseUrl).origin)
+  if (!resolved) return null
+  const url = new URL(resolved)
+  url.pathname = url.pathname.replace(/\/+$/, '')
+  if (!/^\/p\/[^/]+$/i.test(url.pathname)) return null
+  url.search = ''
+  url.hash = ''
+  return url.toString()
+}
+
+function braavoPageInfo(html, baseUrl, categoryUrl = null) {
   const $ = load(String(html || ''))
-  const origin = new URL(baseUrl).origin
+  const categories = new Set()
+  const products = new Set()
+  const variantLinks = new Set()
   let maxPage = 1
+  let paginationSeen = false
   $('a[href]').each((_index, element) => {
-    const resolved = sameOriginUrl($(element).attr('href'), origin)
-    if (!resolved) return
-    const page = Number(new URL(resolved).searchParams.get('atual') || 0)
-    if (Number.isInteger(page) && page > maxPage) maxPage = page
+    const href = $(element).attr('href')
+    const category = braavoCategoryUrl(href, baseUrl)
+    if (category) {
+      categories.add(category)
+      if (braavoCategoryIdentity(category) === braavoCategoryIdentity(categoryUrl)) {
+        const page = Number(new URL(href, baseUrl).searchParams.get('atual') || 0)
+        if (Number.isSafeInteger(page) && page > 0) {
+          paginationSeen = true
+          maxPage = Math.max(maxPage, page)
+        }
+      }
+    }
+    const product = braavoProductUrl(href, baseUrl)
+    if (product) {
+      products.add(product)
+      // Same model may occupy several cards and even different pages. Keep the
+      // original colour fragment for detecting a server that repeats a page.
+      const variant = new URL(href, baseUrl)
+      variantLinks.add(product + variant.hash + variant.search)
+    }
   })
-  return maxPage
+  const emptyCategory = paginationSeen ||
+    $('[class*="pag-categorias"], #busca8-filtros-container, [class*="meili-facetas"]').length > 0 ||
+    /nenhum(?:a)?\s+(?:produto|peça|resultado)|não\s+(?:encontramos|foram encontrados)\s+(?:produtos|resultados)|sem\s+produtos/i.test($('body').text())
+  return { categories: [...categories], products: [...products], signature: [...variantLinks].sort().join('|'), maxPage, emptyCategory }
 }
 
-async function collectBraavo(rootResponse, request, maxProducts, sink, onProgress) {
-  let pagesScanned = 1
-  const catalogUrl = braavoCatalogUrl(rootResponse.body, rootResponse.url) || rootResponse.url
-  let firstPage = rootResponse
+function braavoDetailProduct(html, productUrl) {
+  const $ = load(String(html || ''))
+  const products = extractProductsFromHtml(html, productUrl)
+  const title = $('h1').first().text().replace(/\s+/g, ' ').trim().toLowerCase()
+  const matching = products.filter(item => String(item.title || '').replace(/\s+/g, ' ').trim().toLowerCase() === title)
+  // A detail URL represents one model. Never silently import recommendation
+  // product JSON-LD as if it were the model advertised by this URL.
+  const product = products.length === 1 ? products[0] : matching.length === 1 ? matching[0] : null
+  if (!product || !String(product.title || '').trim()) return null
+  // Traverse text in document order, excluding executable metadata. Joining
+  // each element's direct text separately can move "3981" before "Referência"
+  // when the value is a sibling text node instead of a nested span.
+  const textInOrder = (node) => {
+    if (node.type === 'text') return node.data || ''
+    if (['script','style','noscript','template'].includes(node.name)) return ''
+    return (node.children || []).map(textInOrder).join(' ')
+  }
+  const productIdentifiers = $('.tail-prod-ver-codigo, .ev-prod-ver-codigo').first().get(0)
+  const body = [productIdentifiers, $('body').get(0)].filter(Boolean)
+    .map(textInOrder).join(' ').replace(/\s+/g, ' ')
+  const code = /\bC[óo]digo\s*[:#]?\s*(\d{1,30})\b/i.exec(body)?.[1] ||
+    $('.js-tail-etapa-variacao-1-input[data-produto-id]').first().attr('data-produto-id') || ''
+  const reference = [...body.matchAll(/\bRefer[êe]ncia\s*[:#]?\s*([\p{L}\d][\p{L}\d._/-]{0,79})/giu)]
+    .map(match => match[1]).find(value => /\d/.test(value)) || ''
+  // Preserve the original identifiers separately from the commercial SKU.
+  return { ...product, source_url: productUrl, source: 'braavo-html',
+    external_id: product.external_id || code, source_code: code, source_reference: reference, sku: product.sku || reference }
+}
 
-  if (catalogUrl !== rootResponse.url) {
-    firstPage = await request(catalogUrl, { accept: 'text/html,application/xhtml+xml' })
+async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink, onProgress) {
+  const origin = new URL(rootResponse.url).origin
+  const categoryQueue = []
+  const discoveredCategories = new Set()
+  const modelUrls = new Set()
+  const warnings = []
+  let pagesScanned = 1
+  let categoriesScanned = 0
+  let verifiedDetails = 0
+
+  const incomplete = (message) => {
+    if (warnings.length < 10) warnings.push(message)
+  }
+  const enqueue = (info) => {
+    for (const url of info.categories) {
+      const identity = braavoCategoryIdentity(url)
+      if (discoveredCategories.has(identity)) continue
+      discoveredCategories.add(identity)
+      categoryQueue.push(url)
+    }
+    for (const url of info.products) modelUrls.add(url)
+  }
+  async function read(url, kind) {
+    if (pagesScanned >= maxPages) throw new Error('Limite de páginas atingido antes de terminar o catálogo Braavo.')
     pagesScanned += 1
-    if (!firstPage.ok || !firstPage.contentType.includes('html')) {
-      throw new Error(`A vitrine Braavo respondeu HTTP ${firstPage.status} ao abrir o catálogo completo.`)
+    const response = await request(url, { accept: 'text/html,application/xhtml+xml' })
+    if (!response.ok || !String(response.contentType || '').includes('html')) {
+      throw new Error(`Braavo: falha HTTP ${response.status} ao ler ${kind}.`)
+    }
+    if (new URL(response.url || url).origin !== origin) throw new Error('Braavo: a página redirecionou para outra loja.')
+    return response
+  }
+
+  enqueue(braavoPageInfo(rootResponse.body, rootResponse.url))
+  // A seller may paste a category/product URL. Always inspect the home menu as
+  // well; only same-origin, public storefront links are followed.
+  if (new URL(rootResponse.url).pathname !== '/') {
+    try {
+      const home = await read(origin + '/', 'menu principal')
+      enqueue(braavoPageInfo(home.body, home.url || origin + '/'))
+    } catch (error) { incomplete(error.message) }
+  }
+  categoryQueue.sort((a, b) => Number(/\/todos-os-produtos$/i.test(b)) - Number(/\/todos-os-produtos$/i.test(a)))
+  if (!categoryQueue.length) incomplete('Braavo: o menu público não apresentou categorias de produtos verificáveis.')
+
+  // Complete discovery BEFORE downloading details, so the denominator cannot
+  // silently shrink on a failed request or when two categories share models.
+  for (let cursor = 0; cursor < categoryQueue.length; cursor += 1) {
+    const category = categoryQueue[cursor]
+    let canonicalCategory = category
+    let lastPage = 1
+    const signatures = new Set()
+    let categoryComplete = true
+    for (let page = 1; page <= lastPage; page += 1) {
+      const url = new URL(canonicalCategory)
+      if (page > 1) url.searchParams.set('atual', String(page))
+      try {
+        const currentCategory = braavoCategoryUrl(rootResponse.url, rootResponse.url)
+        const currentPage = Number(new URL(rootResponse.url).searchParams.get('atual') || 1)
+        const response = braavoCategoryIdentity(currentCategory) === braavoCategoryIdentity(category) && currentPage === page &&
+          [...new URL(rootResponse.url).searchParams.keys()].every(key => key === 'atual')
+          ? rootResponse : await read(url.toString(), 'categoria/página ' + page)
+        const actualUrl = response.url || url.toString()
+        const actualCategory = braavoCategoryUrl(actualUrl, actualUrl)
+        if (braavoCategoryIdentity(actualCategory) !== braavoCategoryIdentity(category) ||
+            Number(new URL(actualUrl).searchParams.get('atual') || 1) !== page) {
+          throw new Error('Braavo: categoria ou página solicitada redirecionou para um endereço diferente.')
+        }
+        canonicalCategory = actualCategory
+        const info = braavoPageInfo(response.body, actualUrl, canonicalCategory)
+        lastPage = Math.max(lastPage, info.maxPage)
+        if (!info.products.length) {
+          if (page > 1 || lastPage > 1 || !info.emptyCategory) throw new Error('Braavo: página esperada sem produtos verificáveis.')
+        } else if (signatures.has(info.signature)) {
+          throw new Error('Braavo: a paginação repetiu os mesmos cartões de produtos.')
+        }
+        if (info.products.length) signatures.add(info.signature)
+        enqueue(info)
+      } catch (error) {
+        incomplete(`Categoria ${new URL(category).pathname}, página ${page}: ${error.message}`)
+        categoryComplete = false
+        break
+      }
+      await onProgress({ progress: Math.min(35, 12 + Math.round(23 * (cursor + 1) / Math.max(1, categoryQueue.length))),
+        pagesScanned, candidates: sink.count, platform: 'braavo' })
+    }
+    if (categoryComplete) categoriesScanned += 1
+    if (pagesScanned >= maxPages && cursor + 1 < categoryQueue.length) {
+      incomplete('Limite de páginas atingido antes de visitar todas as categorias Braavo.')
+      break
     }
   }
 
-  const maxPage = braavoMaxPage(firstPage.body, firstPage.url || catalogUrl)
-  const seenProducts = new Set()
+  const expectedProducts = modelUrls.size
+  if (!expectedProducts) incomplete('Braavo: nenhum modelo foi encontrado no catálogo público.')
+  if (expectedProducts > maxProducts) incomplete(`Limite de produtos: foram encontrados ${expectedProducts} modelos; o limite configurado é ${maxProducts}.`)
 
-  for (let page = 1; page <= maxPage && sink.count < maxProducts; page += 1) {
-    let response = firstPage
-    if (page > 1) {
-      const pageUrl = new URL(catalogUrl)
-      pageUrl.searchParams.set('atual', String(page))
-      response = await request(pageUrl.toString(), { accept: 'text/html,application/xhtml+xml' })
-      pagesScanned += 1
-      if (!response.ok || !response.contentType.includes('html')) continue
+  // A bounded, concurrent detail stage preserves one canonical model URL and
+  // all the colour/size/image data already extracted by the Braavo parser.
+  const urls = [...modelUrls].slice(0, maxProducts)
+  for (let offset = 0; offset < urls.length; offset += 24) {
+    if (pagesScanned >= maxPages) {
+      incomplete('Limite de páginas atingido antes de verificar todos os modelos.')
+      break
     }
-
-    const links = braavoProductLinks(response.body, response.url || catalogUrl)
-    const freshLinks = links.filter((url) => {
-      if (seenProducts.has(url)) return false
-      seenProducts.add(url)
-      return true
-    })
-
-    const batches = await mapLimit(freshLinks, 6, async (productUrl) => {
+    const batches = await mapLimit(urls.slice(offset, offset + 24), 4, async productUrl => {
       try {
-        const detail = await request(productUrl, { accept: 'text/html,application/xhtml+xml' })
-        pagesScanned += 1
-        if (!detail.ok || !detail.contentType.includes('html')) return []
-        return extractProductsFromHtml(detail.body, detail.url || productUrl)
-      } catch {
+        const detail = await read(productUrl, 'produto')
+        if (braavoProductUrl(detail.url || productUrl, detail.url || productUrl) !== productUrl) {
+          throw new Error('Braavo: endereço do produto redirecionou para outro modelo.')
+        }
+        const product = braavoDetailProduct(detail.body, productUrl)
+        if (!product) throw new Error('Braavo: não foi possível interpretar os dados do modelo.')
+        verifiedDetails += 1
+        return [product]
+      } catch (error) {
+        incomplete(`Produto ${new URL(productUrl).pathname}: ${error.message}`)
         return []
       }
     })
-
     await sink.push(batches.flat())
-    await onProgress({
-      progress: Math.min(90, 15 + Math.round((page / Math.max(1, maxPage)) * 75)),
-      pagesScanned,
-      candidates: sink.count,
-      platform: 'braavo',
-    })
+    await onProgress({ progress: Math.min(90, 35 + Math.round(55 * Math.min(offset + 24, urls.length) / Math.max(1, urls.length))),
+      pagesScanned, candidates: sink.count, platform: 'braavo' })
   }
-
   await sink.flush()
-  return { candidateCount: sink.count, pagesScanned }
+  if (verifiedDetails !== expectedProducts || sink.count !== expectedProducts) {
+    incomplete(`Braavo: ${sink.count} de ${expectedProducts} modelos capturados; ${verifiedDetails} detalhes verificados.`)
+  }
+  return { candidateCount: sink.count, pagesScanned, expectedProducts,
+    categoriesDiscovered: discoveredCategories.size, categoriesScanned,
+    complete: warnings.length === 0 && categoriesScanned === discoveredCategories.size && sink.count === expectedProducts,
+    warnings }
 }
 
 function configuredLimit(value) {
@@ -1320,13 +1448,10 @@ export async function collectCatalog(sourceUrl, options = {}) {
   }
 
   if (platform === 'braavo') {
-    try {
-      const result = await collectBraavo(rootResponse, request, maxProducts, sink, onProgress)
-      if (result.candidateCount) return { platform, pagesScanned: result.pagesScanned, candidateCount: sink.count, candidates: sink.candidates }
-    } catch (error) {
-      if (options.strictPlatformAdapters) throw error
-      // Braavo pode alterar a paginação; mantém o crawler genérico como fallback.
-    }
+    // An identified Braavo storefront may never degrade to a generic partial
+    // crawl. The job's completion guard rejects an incomplete directed scan.
+    const result = await collectBraavo(rootResponse, request, maxProducts, maxPages, sink, onProgress)
+    return { platform, ...result, candidates: sink.candidates }
   }
 
   if (platform === 'shopify') {

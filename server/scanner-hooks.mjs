@@ -238,6 +238,8 @@ function compactCandidate(candidate) {
   return {
     source_url: sourceUrl,
     external_id: String(candidate?.external_id || '').slice(0, 200),
+    source_code: String(candidate?.source_code || '').trim().slice(0, 80),
+    source_reference: String(candidate?.source_reference || '').trim().slice(0, 80),
     source_image_key: /^[A-Za-z0-9_-]{22}$/.test(String(candidate?.source_image_key || '')) ? String(candidate.source_image_key) : '',
     title: String(candidate?.title || '').trim().slice(0, 500),
     description: String(candidate?.description || '').trim().slice(0, 12000),
@@ -848,7 +850,13 @@ function installScannerRoutes(app) {
     const params = [job.id, req.scannerStore.store_id, filter, q]
     const where = `job_id=$1 AND store_id=$2
       AND ($3='all' OR ($3='alerts' AND jsonb_array_length(warnings)>0) OR ($3='selected' AND selected=true))
-      AND ($4='' OR lower(COALESCE(review_data,normalized_data)->>'name') LIKE '%'||lower($4)||'%' OR lower(COALESCE(review_data,normalized_data)->>'sku') LIKE '%'||lower($4)||'%' OR lower(COALESCE(review_data,normalized_data)->>'category') LIKE '%'||lower($4)||'%')`
+      AND ($4='' OR lower(COALESCE(review_data,normalized_data)->>'name') LIKE '%'||lower($4)||'%' OR lower(COALESCE(review_data,normalized_data)->>'sku') LIKE '%'||lower($4)||'%' OR lower(COALESCE(review_data,normalized_data)->>'category') LIKE '%'||lower($4)||'%'
+        OR EXISTS (SELECT 1 FROM import_candidates ic
+          WHERE ic.id=import_normalized_products.source_candidate_id
+            AND ic.job_id=import_normalized_products.job_id AND ic.store_id=import_normalized_products.store_id
+            AND (lower(ic.raw_data->>'external_id') LIKE '%'||lower($4)||'%'
+              OR lower(ic.raw_data->>'source_code') LIKE '%'||lower($4)||'%'
+              OR lower(ic.raw_data->>'source_reference') LIKE '%'||lower($4)||'%')))`
 
     const [result, countResult, summary] = await Promise.all([
       pool.query(
