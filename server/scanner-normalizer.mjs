@@ -218,6 +218,19 @@ function normalizedKey(value) {
 }
 
 function productFingerprint(candidate, normalized) {
+  // Braavo lists variants under the same canonical detail URL. Distinct model
+  // URLs can share supplier reference/SKU; do not collapse them in review.
+  if (String(candidate?.source || '').startsWith('braavo') && normalized.source_url) {
+    try {
+      const url = new URL(normalized.source_url)
+      if (/^\/p\/[^/]+\/?$/i.test(url.pathname)) {
+        url.search = ''
+        url.hash = ''
+        url.pathname = url.pathname.replace(/\/+$/, '')
+        return 'braavo-url:' + url.toString().toLowerCase()
+      }
+    } catch { /* original fingerprint fallback */ }
+  }
   const sku = canonicalKey(normalized.sku)
   if (sku) return `sku:${sku}`
   const externalId = canonicalKey(candidate?.external_id)
