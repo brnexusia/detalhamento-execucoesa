@@ -679,17 +679,21 @@ function braavoDetailProduct(html, productUrl) {
   // product JSON-LD as if it were the model advertised by this URL.
   const product = products.length === 1 ? products[0] : matching.length === 1 ? matching[0] : null
   if (!product || !String(product.title || '').trim()) return null
-  // Cheerio's .text() concatenates adjacent element texts (e.g. "VCódigo").
-  // Join text nodes with spaces and exclude script/stylesheet metadata.
-  const bodyNode = $('body').clone()
-  bodyNode.find('script,style,noscript,template').remove()
-  const body = bodyNode.find('*').addBack().contents()
-    .filter((_index, node) => node.type === 'text')
-    .map((_index, node) => node.data || '').get().join(' ').replace(/\s+/g, ' ')
+  // Traverse text in document order, excluding executable metadata. Joining
+  // each element's direct text separately can move "3981" before "Referência"
+  // when the value is a sibling text node instead of a nested span.
+  const textInOrder = (node) => {
+    if (node.type === 'text') return node.data || ''
+    if (['script','style','noscript','template'].includes(node.name)) return ''
+    return (node.children || []).map(textInOrder).join(' ')
+  }
+  const productIdentifiers = $('.tail-prod-ver-codigo, .ev-prod-ver-codigo').first().get(0)
+  const body = [productIdentifiers, $('body').get(0)].filter(Boolean)
+    .map(textInOrder).join(' ').replace(/\s+/g, ' ')
   const code = /\bC[óo]digo\s*[:#]?\s*(\d{1,30})\b/i.exec(body)?.[1] ||
     $('.js-tail-etapa-variacao-1-input[data-produto-id]').first().attr('data-produto-id') || ''
-  const rawReference = /\bRefer[êe]ncia\s*[:#]?\s*([\p{L}\d][\p{L}\d._/-]{0,79})/iu.exec(body)?.[1] || ''
-  const reference = /\d/.test(rawReference) ? rawReference : ''
+  const reference = [...body.matchAll(/\bRefer[êe]ncia\s*[:#]?\s*([\p{L}\d][\p{L}\d._/-]{0,79})/giu)]
+    .map(match => match[1]).find(value => /\d/.test(value)) || ''
   // Preserve the original identifiers separately from the commercial SKU.
   return { ...product, source_url: productUrl, source: 'braavo-html',
     external_id: product.external_id || code, source_code: code, source_reference: reference, sku: product.sku || reference }
