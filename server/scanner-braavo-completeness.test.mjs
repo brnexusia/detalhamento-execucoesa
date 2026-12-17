@@ -45,7 +45,7 @@ for(const id of range(1,79)){
     offers:{'@type':'Offer',price:'39.90',priceCurrency:'BRL'},
     hasVariant:[{name:'Azul P',color:'Azul',size:'P',image:['https://thumb.braavo.me/'+id+'-azul.jpg']},{name:'Preta M',color:'Preta',size:'M',image:['https://thumb.braavo.me/'+id+'-preta.jpg']}],
   })+'</script>'
-  fixtures.set(pathOf(id),html(body+'<h1>'+name+'</h1><span>Código '+(id===44?'360':id)+'</span> <span>Referência '+sku+'</span>'))
+  fixtures.set(pathOf(id),html(body+'<h1>'+name+'</h1><div class="tail-prod-ver-codigo"><div><span>Código</span><span>'+(id===44?'360':id)+'</span></div><div><span>Referência</span>'+sku+'</div></div>'))
 }
 function requestFixture(overrides=new Map(), visited=[]){
   return async input=>{
