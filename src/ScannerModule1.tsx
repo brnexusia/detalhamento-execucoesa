@@ -691,6 +691,12 @@ export default function ScannerModule1() {
                 {job.status!=='failed' && job.scan_warning && <small className="scanner-job-error" role="status">{job.scan_warning}</small>}
               </div>
               <div className="scanner-job-actions">
+                {job.status === 'failed' && /\bHTTP (?:401|403)\b/.test(job.error || '') &&
+                  <button type="button" className="scanner-review-open" onClick={() => {
+                    setSourceMode('pdf')
+                    setError('')
+                    setSuccess('Selecione um PDF autorizado do catálogo de origem para iniciar uma nova revisão.')
+                  }}>Importar PDF</button>}
                 {job.status === 'failed' && ['alexandrebijoux.com.br', 'www.alexandrebijoux.com.br'].includes(job.source_host) &&
                   <button type="button" className="scanner-review-open" onClick={() => {
                     setSourceMode('site')

@@ -161,36 +161,13 @@ export function detectPlatform(html, sourceUrl = '') {
   return detectStorefrontPlatform(html, sourceUrl)
 }
 
-/**
- * Canonical public URL verified on 2026-12-21 by opening the original Vesti
- * sharing link in a regular browser. The merchant's public storefront redirects
- * to the same catalogue, with the exact same company/catalogue identifiers.
- * This is a narrow redirect correction, not a fallback around access controls.
- * Never guess new merchant domains or bypass a 401/403 on the canonical site.
- */
-const VERIFIED_VESTI_CATALOG_REDIRECTS = new Map([
-  ['v.vesti.mobi/l2m/catalogo/3d65968050c8488', 'atacado.l2mgirls.com'],
-])
-
-function canonicalVestiCatalogUrl(input) {
-  let url
-  try { url = new URL(input) } catch { return null }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) return null
-  const key = url.hostname.toLowerCase() + url.pathname.replace(/\/$/, '')
-  const host = VERIFIED_VESTI_CATALOG_REDIRECTS.get(key)
-  if (!host) return null
-  url.hostname = host
-  return url.toString()
-}
-
+// Recognize an explicit Vesti share without special-casing merchant domains.
 function explicitVestiContext(input) {
   let url
   try { url = new URL(input) } catch { return null }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return null
   const host = url.hostname.toLowerCase()
-  const knownCanonical = host === 'atacado.l2mgirls.com' &&
-    /^\/l2m\/catalogo\/3d65968050c8488\/?$/.test(url.pathname)
-  if (!knownCanonical && host !== 'vesti.co' && host !== 'v.vesti.mobi' &&
+  if (host !== 'vesti.co' && host !== 'v.vesti.mobi' &&
       !host.endsWith('.vesti.co') && !host.endsWith('.vesti.mobi')) return null
   return parseVestiContext(url.toString())
 }
@@ -1430,8 +1407,7 @@ export async function collectCatalog(sourceUrl, options = {}) {
   // A JS-rendered Alexandre storefront is never a generic HTML crawl.
   const requestedAlexandre = isAlexandreBijouxStorefront(sourceUrl)
   const requestedVesti = explicitVestiContext(sourceUrl)
-  const firstUrl = canonicalVestiCatalogUrl(sourceUrl) || sourceUrl
-  let rootResponse = await request(firstUrl)
+  let rootResponse = await request(sourceUrl)
   if (!rootResponse.ok) throw catalogAccessError(rootResponse, requestedVesti ? 'vesti' : '', 'storefront') || new Error(`A loja respondeu HTTP ${rootResponse.status}.`)
   if (!rootResponse.contentType.includes('html')) throw new Error('A URL informada não parece ser uma página de loja.')
 

@@ -111,7 +111,7 @@ test('Vesti loads every advertised page, even after the first group of products'
  const seen=[]
  const request=async(input)=>{
   const u=new URL(input);seen.push(u.toString())
-  if(u.hostname==='atacado.l2mgirls.com')return {ok:true,status:200,url:u.toString(),contentType:'text/html',body:'<html>Public storefront</html>'}
+  if(u.hostname==='v.vesti.mobi')return {ok:true,status:200,url:'https://atacado.l2mgirls.com/l2m/catalogo/3d65968050c8488',contentType:'text/html',body:'<html>Public storefront</html>'}
   if(u.hostname==='apivesti.vesti.mobi'){
    const n=Number(u.searchParams.get('page'))
    return {ok:true,status:200,url:u.toString(),contentType:'application/json',body:JSON.stringify({
@@ -128,8 +128,7 @@ test('Vesti loads every advertised page, even after the first group of products'
  assert.equal(got.complete,true)
  assert.deepEqual(got.candidates.map(x=>x.title),['Camisa A','Camisa B'])
  assert.ok(seen.some(x=>x.includes('page=2')))
- assert.equal(seen[0],'https://atacado.l2mgirls.com/l2m/catalogo/3d65968050c8488','Use the verified public canonical storefront, not the old sharing host')
- assert.ok(seen.every(url=>new URL(url).hostname!=='v.vesti.mobi'))
+ assert.equal(seen[0],source,'Use the submitted URL and follow its verified redirect')
  const capped=await collectCatalog(source,{request,strictPlatformAdapters:true,maxProducts:1})
  assert.equal(capped.candidateCount,1)
  assert.equal(capped.complete,false,'A limitação antes da segunda página não pode parecer completa')
@@ -221,7 +220,7 @@ test('Vesti reports a truncated final page rather than silently declaring comple
  const source='https://v.vesti.mobi/l2m/catalogo/3d65968050c8488'
  const request=async(input)=>{
   const u=new URL(input)
-  if(u.hostname==='atacado.l2mgirls.com')return {ok:true,status:200,url:u.toString(),contentType:'text/html',body:'<html>Public storefront</html>'}
+  if(u.hostname==='v.vesti.mobi')return {ok:true,status:200,url:'https://atacado.l2mgirls.com/l2m/catalogo/3d65968050c8488',contentType:'text/html',body:'<html>Public storefront</html>'}
   return {ok:true,status:200,url:u.toString(),contentType:'application/json',body:JSON.stringify({
    products:['A','B'].map(id=>({id,name:'Camisa '+id,price:15,media:[{url:'https://cdn.vesti.mobi/'+id+'.webp'}]})),
    links:{next:null},meta:{current_page:1,last_page:1},
@@ -242,12 +241,12 @@ const okHtml=url=>({ok:true,status:200,url,contentType:'text/html',body:'<html><
 const denied=(url,status=403)=>({ok:false,status,url,contentType:'text/html',body:'Forbidden'})
 const publicPage=(url,products,meta={},links={})=>({ok:true,status:200,url,contentType:'application/json',body:JSON.stringify({products,meta,links})})
 
-test('Vesti canonical storefront is also accepted directly without an engine marker',async()=>{
+test('Vesti custom domain is accepted directly when its HTML identifies the engine',async()=>{
  const seen=[]
  const result=await collectCatalog(canonicalVesti,{
   request:async url=>{
    seen.push(String(url))
-   if(String(url)===canonicalVesti) return okHtml(canonicalVesti)
+   if(String(url)===canonicalVesti) return {...okHtml(canonicalVesti),body:'<html>Powered by Vesti</html>'}
    assert.equal(new URL(url).hostname,'apivesti.vesti.mobi')
    return publicPage(url,[{id:'A',name:'Blusa A',slug:'blusa-a',media:[{url:'https://cdn-op.vesti.mobi/a.jpg'}]}],{current_page:1,last_page:1})
   }
@@ -265,9 +264,9 @@ test('Vesti canonical storefront 403 stops immediately without credential or gen
  for(const status of [401,403]){
   seen.length=0
   await assert.rejects(collectCatalog(legacyVesti,{
-   request:async url=>{seen.push(String(url));return denied(String(url),status)},
+   request:async url=>{seen.push(String(url));return denied(canonicalVesti,status)},
   }),{code:'CATALOG_ACCESS_DENIED',status})
-  assert.deepEqual(seen,[canonicalVesti])
+  assert.deepEqual(seen,[legacyVesti])
  }
 })
 
@@ -278,7 +277,7 @@ test('Vesti API 403 never falls back to generic crawling, including after a part
    onBatch:async rows=>batched.push(...rows),
    request:async url=>{
     const u=new URL(url);seen.push(u.toString())
-    if(u.toString()===canonicalVesti)return okHtml(canonicalVesti)
+    if(u.toString()===legacyVesti)return okHtml(canonicalVesti)
     assert.equal(u.hostname,'apivesti.vesti.mobi')
     const page=Number(u.searchParams.get('page'))
     if(partial&&page===1)return publicPage(url,[{id:'A',name:'Blusa A',price:20}],{current_page:1,last_page:2})
@@ -290,7 +289,7 @@ test('Vesti API 403 never falls back to generic crawling, including after a part
  }
 })
 
-test('Other Vesti sharing links are never rewritten to the L2M domain',async()=>{
+test('Vesti sharing links retain the exact submitted URL',async()=>{
  const source='https://v.vesti.mobi/another/catalogo/another-id'
  const seen=[]
  await assert.rejects(collectCatalog(source,{
@@ -304,14 +303,14 @@ test('Vesti refuses redirects to a different catalogue identity and does not req
  await assert.rejects(collectCatalog(legacyVesti,{
   request:async url=>{seen.push(String(url));return okHtml('https://atacado.l2mgirls.com/l2m/catalogo/another-id')}
  }),/redirecionou para outro catálogo/)
- assert.deepEqual(seen,[canonicalVesti])
+ assert.deepEqual(seen,[legacyVesti])
 })
 
 test('Vesti HTTP 200 error envelope is not a complete empty catalog and never triggers fallback',async()=>{
  const seen=[]
  await assert.rejects(collectCatalog(canonicalVesti,{
   request:async url=>{
-   seen.push(String(url));if(String(url)===canonicalVesti) return okHtml(canonicalVesti)
+   seen.push(String(url));if(String(url)===canonicalVesti) return {...okHtml(canonicalVesti),body:'<html>Powered by Vesti</html>'}
    return {ok:true,status:200,url,contentType:'application/json',body:JSON.stringify({error:'Unauthorized'})}
   }
  }),/não retornou uma lista pública/)
