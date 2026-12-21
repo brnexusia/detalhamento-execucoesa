@@ -48,7 +48,7 @@ try {
     product:{id:route.request().url().split('/').at(-2),images:[]},limit:20,
   })))
   await page.route(/\/api\/admin\/products\/[^/]+$/,route=>{
-    if(route.request().method()!=='PUT')return route.continue()
+    if(route.request().method()!=='PUT')return route.fallback()
     const item=products.find(p=>p.id===route.request().url().split('/').at(-1))
     assert.ok(item,'Apenas produtos conhecidos da SW podem ser editados')
     const body=route.request().postDataJSON()
