@@ -161,6 +161,32 @@ export function detectPlatform(html, sourceUrl = '') {
   return detectStorefrontPlatform(html, sourceUrl)
 }
 
+// Recognize an explicit Vesti share without special-casing merchant domains.
+function explicitVestiContext(input) {
+  let url
+  try { url = new URL(input) } catch { return null }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null
+  const host = url.hostname.toLowerCase()
+  if (host !== 'vesti.co' && host !== 'v.vesti.mobi' &&
+      !host.endsWith('.vesti.co') && !host.endsWith('.vesti.mobi')) return null
+  return parseVestiContext(url.toString())
+}
+
+function catalogAccessError(response, provider, phase) {
+  const status = Number(response?.status)
+  if (status !== 401 && status !== 403) return null
+  let host = ''
+  try { host = new URL(response.url).hostname } catch {}
+  const source = provider === 'vesti' ? 'O Vesti' : 'A loja de origem'
+  const context = phase === 'api' ? 'na API do catálogo' : 'na vitrine'
+  const error = new Error(source + ' negou o acesso ' + context + ' (HTTP ' + status +
+    (host ? '; ' + host : '') + '). Confira se o catálogo está público e copie o link de compartilhamento atualizado. ' +
+    'Se exigir login ou autorização, envie um catálogo PDF autorizado. Nenhum produto foi liberado para publicação.')
+  error.code = 'CATALOG_ACCESS_DENIED'
+  error.status = status
+  return error
+}
+
 
 function facilZapJavascriptRedirect(html, currentUrl) {
   let host = ''
@@ -1181,10 +1207,12 @@ async function collectVesti(rootResponse, request, maxProducts, sink, onProgress
 
     const response = await request(endpoint.toString(), { accept: 'application/json' })
     pagesScanned += 1
-    if (!response.ok) throw new Error(`A API pública do Vesti respondeu HTTP ${response.status}.`)
+    if (!response.ok) throw catalogAccessError(response, 'vesti', 'api') || new Error(`A API pública do Vesti respondeu HTTP ${response.status}.`)
     let payload
     try { payload = JSON.parse(response.body) } catch { throw new Error('O Vesti retornou catálogo em formato inesperado.') }
-    const listed = Array.isArray(payload?.products) ? payload.products : []
+    // An error envelope or restricted response is not an empty public catalogue.
+    if (!Array.isArray(payload?.products)) throw new Error('Vesti: a API não retornou uma lista pública de produtos. Confira se o link está autorizado e atualizado.')
+    const listed = payload.products
     const products = vestiProducts(payload, context)
     if (!products.length) {
       if (listed.length) throw new Error('Vesti: a página contém produtos, mas nenhum pôde ser identificado.')
@@ -1378,8 +1406,9 @@ export async function collectCatalog(sourceUrl, options = {}) {
   // Identify vendor from the URL the merchant submitted, before redirects.
   // A JS-rendered Alexandre storefront is never a generic HTML crawl.
   const requestedAlexandre = isAlexandreBijouxStorefront(sourceUrl)
+  const requestedVesti = explicitVestiContext(sourceUrl)
   let rootResponse = await request(sourceUrl)
-  if (!rootResponse.ok) throw new Error(`A loja respondeu HTTP ${rootResponse.status}.`)
+  if (!rootResponse.ok) throw catalogAccessError(rootResponse, requestedVesti ? 'vesti' : '', 'storefront') || new Error(`A loja respondeu HTTP ${rootResponse.status}.`)
   if (!rootResponse.contentType.includes('html')) throw new Error('A URL informada não parece ser uma página de loja.')
 
   // FácilZap usa um redirect por JavaScript quando a loja possui domínio próprio.
@@ -1388,7 +1417,7 @@ export async function collectCatalog(sourceUrl, options = {}) {
   const jsRedirect = facilZapJavascriptRedirect(rootResponse.body, rootResponse.url)
   if (jsRedirect) {
     const redirected = await request(jsRedirect)
-    if (!redirected.ok) throw new Error(`O domínio próprio da loja respondeu HTTP ${redirected.status}.`)
+    if (!redirected.ok) throw catalogAccessError(redirected, '', 'storefront') || new Error(`O domínio próprio da loja respondeu HTTP ${redirected.status}.`)
     if (!redirected.contentType.includes('html')) throw new Error('O domínio próprio do FácilZap não retornou uma vitrine HTML.')
     rootResponse = redirected
   }
@@ -1396,8 +1425,16 @@ export async function collectCatalog(sourceUrl, options = {}) {
   if (requestedAlexandre && !isAlexandreBijouxStorefront(rootResponse.url)) {
     throw new Error('A vitrine Alexandre Bijoux redirecionou para outro domínio. A captura foi interrompida para evitar importar um catálogo incorreto.')
   }
+  // A Vesti share may redirect to a custom domain without engine strings in
+  // its HTML. Only recognize it as the same store when both route IDs match.
+  if (requestedVesti) {
+    const resolvedVesti = parseVestiContext(rootResponse.url)
+    if (!resolvedVesti || resolvedVesti.schemeUrl !== requestedVesti.schemeUrl || resolvedVesti.catalogId !== requestedVesti.catalogId) {
+      throw new Error('Vesti: o link redirecionou para outro catálogo ou para uma página sem catálogo público. Envie o link de compartilhamento atualizado.')
+    }
+  }
   const platform = (requestedAlexandre || isAlexandreBijouxStorefront(rootResponse.url))
-    ? 'alexandre-bijoux' : detectPlatform(rootResponse.body, rootResponse.url)
+    ? 'alexandre-bijoux' : requestedVesti ? 'vesti' : detectPlatform(rootResponse.body, rootResponse.url)
   await onProgress({ progress: 10, pagesScanned: 1, candidates: 0, platform })
 
   if (platform === 'alexandre-bijoux') {
@@ -1436,8 +1473,11 @@ export async function collectCatalog(sourceUrl, options = {}) {
     try {
       const result = await collectVesti(rootResponse, request, maxProducts, sink, onProgress)
       if (result.candidateCount) return { platform, pagesScanned: result.pagesScanned, candidateCount: sink.count, candidates: sink.candidates, complete: result.complete, warnings: result.warnings }
+      if (parseVestiContext(rootResponse.url, rootResponse.body)) throw new Error('Vesti: nenhum produto público disponível neste catálogo. Confira se o compartilhamento continua ativo.')
     } catch (error) {
-      if (sink.count > 0 || options.strictPlatformAdapters) throw error
+      // Never turn an access denial or a failed known catalogue into a generic
+      // scan that can show a partial storefront as a successful import.
+      if (error?.code === 'CATALOG_ACCESS_DENIED' || sink.count > 0 || options.strictPlatformAdapters || parseVestiContext(rootResponse.url, rootResponse.body)) throw error
       // Older Vesti storefront URLs may lack a discoverable catalogue ID.
       // Only empty adapters can fall back to the generic public crawler.
     }

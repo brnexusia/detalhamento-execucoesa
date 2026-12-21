@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { processImportJob } from './scanner-hooks.mjs'
+import { collectCatalog } from './scanner-collector.mjs'
 
 const base = process.env.BASE_URL || 'http://127.0.0.1:3000'
 
@@ -125,4 +126,31 @@ assert.match(mismatch.error, /2 produto\(s\) capturado\(s\), 1 gravado\(s\)/)
 assert.equal(mismatch.normalized_count, 0)
 assert.equal(mismatch.selected_count, 0)
 
-console.log('[scanner module 2] collection persistence and count integrity: ok')
+// A public catalogue losing access after its first page must not become reviewable.
+const forbiddenUrl = 'https://v.vesti.mobi/fixture/catalogo/forbidden-test'
+response = await api('/api/admin/imports', cookieA, {
+  method: 'POST',
+  body: JSON.stringify({ url: forbiddenUrl }),
+})
+assert.equal(response.status, 201)
+const deniedJobId = (await response.json()).job.id
+const deniedJob = await processImportJob(deniedJobId, (url, options) => collectCatalog(url, {
+  ...options,
+  request: async input => {
+    const target = new URL(input)
+    if (target.toString() === forbiddenUrl) return {ok:true,status:200,url:input,contentType:'text/html',body:'<html>Public catalogue</html>'}
+    assert.equal(target.hostname,'apivesti.vesti.mobi')
+    if (target.searchParams.get('page') === '1') return {
+      ok:true,status:200,url:input,contentType:'application/json',
+      body:JSON.stringify({products:[{id:'one',name:'Peça pública',price:20}],meta:{current_page:1,last_page:2}}),
+    }
+    return {ok:false,status:403,url:input,contentType:'text/html',body:'Forbidden'}
+  },
+}))
+assert.equal(deniedJob.status, 'failed')
+assert.match(deniedJob.error, /Vesti negou o acesso na API do catálogo \(HTTP 403/)
+assert.equal(deniedJob.result_count, 0, 'A parte capturada não pode virar uma importação completa')
+assert.equal(deniedJob.normalized_count, 0)
+assert.equal(deniedJob.selected_count, 0)
+
+console.log('[scanner module 2] collection persistence, count integrity and 403 isolation: ok')
