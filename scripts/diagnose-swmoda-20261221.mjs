@@ -102,7 +102,10 @@ try {
   const storeId=sample[0].store_id
   await db.query('UPDATE import_normalized_products SET selected=(id=ANY($2::text[])) WHERE job_id=$1',[testJob,sample.map(x=>x.id)])
   await db.query('UPDATE import_jobs SET selected_count=$2 WHERE id=$1',[testJob,sample.length])
-  const cat=(await db.query('SELECT id FROM catalogs WHERE store_id=$1 AND is_default=true',[storeId])).rows[0]
+  const catResp=await fetch(base+'/api/admin/catalogs',{headers:{Cookie:cookie}})
+  assert.equal(catResp.status,200)
+  const cat=(await catResp.json()).catalogs.find(c=>c.isDefault)
+  assert.ok(cat,'isolated default catalog must be initialized by the API')
   const res={statusCode:200,payload:null,status(x){this.statusCode=x;return this},json(x){this.payload=x;return this}}
   await publishJob({params:{jobId:testJob},body:{catalogId:cat.id},__publishWorkerStore:{store_id:storeId}},res)
   report('SAMPLE_PUBLISH',{sample:sample.map(x=>({sku:x.data.sku,name:x.data.name,sourceImages:images(x).length})),status:res.statusCode,body:res.payload,products:(await db.query('SELECT count(*)::int AS n FROM products WHERE store_id=$1',[storeId])).rows[0].n})
