@@ -688,6 +688,7 @@ export default function ScannerModule1() {
                 {job.status === 'queued' && scannerState?.localWorkerEnabled && scannerState?.schedulerStarted && !scannerState?.lastTickStale && !scannerState?.lastTickFailed &&
                   <small>Fila de importações ativa. Tarefa preservada; não é necessário enviar o link novamente.</small>}
                 {job.status==='failed' && job.error && <small className="scanner-job-error">{job.error}</small>}
+                {job.status!=='failed' && job.scan_warning && <small className="scanner-job-error" role="status">{job.scan_warning}</small>}
               </div>
               <div className="scanner-job-actions">
                 {job.status === 'failed' && ['alexandrebijoux.com.br', 'www.alexandrebijoux.com.br'].includes(job.source_host) &&
@@ -725,7 +726,7 @@ export default function ScannerModule1() {
                     {recoveringId === job.id ? 'Recuperando…' : 'Recuperar peças agrupadas'}
                   </button>}
                 <button type="button" className="scanner-discard" disabled={discardingId === job.id} onClick={() => void discardImport(job)} title="Apagar esta importação"><Trash2 size={14} /> {discardingId === job.id ? 'Descartando…' : 'Descartar'}</button>
-                <span data-status={job.status}>{job.status === 'scanning' || job.status === 'processing' ? `${statusLabel(job.status)} ${job.progress}%${job.status==='scanning'?' estimado':''}` : statusLabel(job.status)}</span>
+                <span data-status={job.status}>{job.status === 'scanning' || job.status === 'processing' ? `${statusLabel(job.status)} ${job.progress}%${job.status==='scanning'?' estimado':''}` : job.scan_warning && job.status === 'review' ? 'Revisão parcial' : statusLabel(job.status)}</span>
               </div>
             </article>)}
           </div>
@@ -739,6 +740,7 @@ export default function ScannerModule1() {
           </header>
 
           <div className="scanner-review-body">
+            {reviewJob?.scan_warning && <p className="scanner-message" role="alert"><AlertTriangle size={16} /> {reviewJob.scan_warning}</p>}
             <div className="scanner-review-summary">
               <div><small>Encontrados</small><strong>{reviewSummary?.total_count ?? reviewJob?.normalized_count ?? 0}</strong></div>
               <div><small>Sem alertas</small><strong>{reviewSummary?.ready_count ?? 0}</strong></div>

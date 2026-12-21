@@ -635,6 +635,11 @@ function braavoProductUrl(input, baseUrl) {
   return url.toString()
 }
 
+// Commercial card classes used by Braavo's tail/ev templates. A variant
+// fragment alone is not proof of a listing: SEO content uses those too.
+const BRAAVO_CARD = '.tail-listagem-prod-item, .ev-listagem-prod-item, .js-produto-card, .js-tail-paginacao-busca-item, .tail-listagem-prod-link, .ev-listagem-prod-link, .js-tail-paginacao-busca-link'
+const BRAAVO_EDITORIAL = '.cont-conteudo, .marcacao, [class*="conteudo-seo"], [class*="seo-content"], p, article, footer, nav'
+
 function braavoPageInfo(html, baseUrl, categoryUrl = null) {
   const $ = load(String(html || ''))
   const categories = new Set()
@@ -642,6 +647,7 @@ function braavoPageInfo(html, baseUrl, categoryUrl = null) {
   const variantLinks = new Set()
   let maxPage = 1
   let paginationSeen = false
+  const hasCommercialCards = $(BRAAVO_CARD).length > 0
   $('a[href]').each((_index, element) => {
     const href = $(element).attr('href')
     const category = braavoCategoryUrl(href, baseUrl)
@@ -657,6 +663,13 @@ function braavoPageInfo(html, baseUrl, categoryUrl = null) {
     }
     const product = braavoProductUrl(href, baseUrl)
     if (product) {
+      const anchor = $(element)
+      const inCard = anchor.closest(BRAAVO_CARD).length > 0
+      // Older templates expose plain product anchors. Keep that fallback only
+      // outside editorial content, and when no known card markup is present.
+      // A generic card with its own product image and price is also evidence.
+      const pricedImage = anchor.find('img, picture').length > 0 && /R\$\s*\d/.test(anchor.text())
+      if (!inCard && (anchor.closest(BRAAVO_EDITORIAL).length || (hasCommercialCards && !pricedImage))) return
       products.add(product)
       // Same model may occupy several cards and even different pages. Keep the
       // original colour fragment for detecting a server that repeats a page.
@@ -726,7 +739,9 @@ async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink,
     pagesScanned += 1
     const response = await request(url, { accept: 'text/html,application/xhtml+xml' })
     if (!response.ok || !String(response.contentType || '').includes('html')) {
-      throw new Error(`Braavo: falha HTTP ${response.status} ao ler ${kind}.`)
+      const failure = new Error(`Braavo: falha HTTP ${response.status} ao ler ${kind}.`)
+      failure.status = Number(response.status)
+      throw failure
     }
     if (new URL(response.url || url).origin !== origin) throw new Error('Braavo: a página redirecionou para outra loja.')
     return response
@@ -799,6 +814,17 @@ async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink,
   // A bounded, concurrent detail stage preserves one canonical model URL and
   // all the colour/size/image data already extracted by the Braavo parser.
   const urls = [...modelUrls].slice(0, maxProducts)
+  const missing = new Map()
+  async function readDetail(productUrl) {
+    const detail = await read(productUrl, 'produto')
+    if (braavoProductUrl(detail.url || productUrl, detail.url || productUrl) !== productUrl) {
+      throw new Error('Braavo: endereço do produto redirecionou para outro modelo.')
+    }
+    const product = braavoDetailProduct(detail.body, productUrl)
+    if (!product) throw new Error('Braavo: não foi possível interpretar os dados do modelo.')
+    verifiedDetails += 1
+    return product
+  }
   for (let offset = 0; offset < urls.length; offset += 24) {
     if (pagesScanned >= maxPages) {
       incomplete('Limite de páginas atingido antes de verificar todos os modelos.')
@@ -806,16 +832,9 @@ async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink,
     }
     const batches = await mapLimit(urls.slice(offset, offset + 24), 4, async productUrl => {
       try {
-        const detail = await read(productUrl, 'produto')
-        if (braavoProductUrl(detail.url || productUrl, detail.url || productUrl) !== productUrl) {
-          throw new Error('Braavo: endereço do produto redirecionou para outro modelo.')
-        }
-        const product = braavoDetailProduct(detail.body, productUrl)
-        if (!product) throw new Error('Braavo: não foi possível interpretar os dados do modelo.')
-        verifiedDetails += 1
-        return [product]
+        return [await readDetail(productUrl)]
       } catch (error) {
-        incomplete(`Produto ${new URL(productUrl).pathname}: ${error.message}`)
+        missing.set(productUrl, error)
         return []
       }
     })
@@ -823,6 +842,26 @@ async function collectBraavo(rootResponse, request, maxProducts, maxPages, sink,
     await onProgress({ progress: Math.min(90, 35 + Math.round(55 * Math.min(offset + 24, urls.length) / Math.max(1, urls.length))),
       pagesScanned, candidates: sink.count, platform: 'braavo' })
   }
+  // A genuine commercial card may temporarily point to a missing detail.
+  // Recheck those URLs once, after the remaining details, without rescanning
+  // categories or already captured models. A persistent 404/410 is pending,
+  // NOT evidence that the advertised model should vanish from the denominator.
+  const retryUrls = [...missing].filter(([, error]) => [404, 410].includes(error.status)).map(([url]) => url)
+  for (let offset = 0; offset < retryUrls.length && pagesScanned < maxPages; offset += 24) {
+    const recovered = await mapLimit(retryUrls.slice(offset, offset + 24), 4, async productUrl => {
+      try {
+        const product = await readDetail(productUrl)
+        missing.delete(productUrl)
+        return [product]
+      } catch (error) {
+        missing.set(productUrl, error)
+        return []
+      }
+    })
+    await sink.push(recovered.flat())
+    await onProgress({ progress: 90, pagesScanned, candidates: sink.count, platform: 'braavo' })
+  }
+  for (const [productUrl, error] of missing) incomplete(`Produto ${new URL(productUrl).pathname}: ${error.message}`)
   await sink.flush()
   if (verifiedDetails !== expectedProducts || sink.count !== expectedProducts) {
     incomplete(`Braavo: ${sink.count} de ${expectedProducts} modelos capturados; ${verifiedDetails} detalhes verificados.`)

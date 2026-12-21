@@ -31,6 +31,7 @@ export type ImportJob = {
   platform: string
   pages_scanned: number
   error: string
+  scan_warning?: string
   created_at: string
   updated_at: string
   scan_lease_at?: string | null

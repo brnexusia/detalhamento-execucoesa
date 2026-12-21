@@ -218,29 +218,26 @@ export async function fetchBestImportImage(url, { request = safeRequest, referer
   }
 
   const originalUrl = braavoImageUrl(source, 0) || source
-  const original = await fetchImportImage(originalUrl, { request, referer })
-  const originalSize = await imagePixels(original.buffer)
-
-  // O CDN da Braavo pode entregar /slave/0 menor que a versão 1000 usada
-  // pelo próprio srcset da loja. Só buscamos a alternativa maior quando
-  // o arquivo original tem menos de 1000 px de largura.
-  if (originalSize.width >= 1000) {
-    return { ...original, resolvedUrl: originalUrl, width: originalSize.width, height: originalSize.height }
-  }
-
-  const candidates = [{ fetched: original, url: originalUrl, ...originalSize }]
-  for (const width of [1000, 600]) {
-    const candidateUrl = braavoImageUrl(source, width)
-    if (!candidateUrl || candidateUrl === originalUrl) continue
+  const candidates = []
+  let firstError
+  // A missing /slave/0 rendition does not mean the source image is missing.
+  // Try the original, then approved higher-resolution renditions, and the
+  // exact advertised URL if necessary. Keep SSRF, size and MIME validation.
+  for (const candidateUrl of new Set([originalUrl, braavoImageUrl(source, 1000), braavoImageUrl(source, 600), source])) {
+    if (!candidateUrl) continue
+    // Do not request a low-resolution thumbnail if a usable image is already available.
+    if (candidateUrl === source && /\/slave\/200\//.test(new URL(source).pathname) && candidates.length) continue
     try {
       const fetched = await fetchImportImage(candidateUrl, { request, referer })
       const size = await imagePixels(fetched.buffer)
+      if (!size.pixels) throw new Error('Imagem Braavo inválida ou ilegível.')
       candidates.push({ fetched, url: candidateUrl, ...size })
       if (size.width >= 1000) break
-    } catch {
-      // Mantém o melhor arquivo já disponível caso uma variante do CDN falhe.
+    } catch (error) {
+      firstError ||= error
     }
   }
+  if (!candidates.length) throw firstError || new Error('Nenhuma versão válida da imagem Braavo.')
 
   candidates.sort((a, b) => b.pixels - a.pixels || b.fetched.buffer.length - a.fetched.buffer.length)
   const best = candidates[0]

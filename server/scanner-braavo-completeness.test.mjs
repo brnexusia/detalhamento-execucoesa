@@ -128,3 +128,52 @@ test('a redirect to a different category ID is not accepted as a verified page',
   assert.match(result.warnings.join(' '),/redirecionou/)
   assert.throws(()=>requireCompleteCatalog(result))
 })
+
+test('editorial product links are not commercial cards, even with a variant fragment',async()=>{
+  const visited=[]
+  const stale='/p/descontinuado'
+  const articleOnly='/p/artigo-sem-vitrine'
+  const section=html(nav+
+    '<ul class="tail-listagem-prod-lista">'+range(44,65).map(i=>'<li class="tail-listagem-prod-item"><a class="tail-listagem-prod-link" href="'+pathOf(i)+'#v1">Modelo '+i+'</a></li>').join('')+'</ul>'+
+    '<ul><li><div class="cont-box cont-conteudo marcacao"><p>'+a(stale+'#v1007','Peça antiga')+
+    a(articleOnly,'Outro texto')+a(pathOf(44)+'#v99','Modelo ativo também citado')+'</p></div></li></ul>'+
+    a(oldNested+'?ordem=menor-preco')+a(nested)+pages(sale,[1]))
+  const result=await scan(requestFixture(new Map([[sale,section]]),visited))
+  assert.equal(result.complete,true)
+  assert.equal(result.expectedProducts,79)
+  assert.equal(result.candidateCount,79)
+  assert.ok(!visited.includes(stale))
+  assert.ok(!visited.includes(articleOnly))
+})
+test('editorial-only links do not make an empty category appear stocked',async()=>{
+  const visited=[]
+  const result=await scan(requestFixture(new Map([[empty,html(nav+'<div>Nenhum produto encontrado.</div><div class="cont-conteudo"><p>'+a('/p/antigo#v2')+'</p></div>')]]),visited))
+  assert.equal(result.complete,true)
+  assert.equal(result.expectedProducts,79)
+  assert.ok(!visited.includes('/p/antigo'))
+})
+test('active commercial model with a persistent 404 remains pending, never counted as complete',async()=>{
+  const visited=[]
+  const batches=[]
+  const result=await scan(requestFixture(new Map([[pathOf(44),404]]),visited),{collectInMemory:false,onBatch:async rows=>batches.push(...rows)})
+  assert.equal(result.complete,false)
+  assert.equal(result.expectedProducts,79)
+  assert.equal(result.candidateCount,78)
+  assert.equal(batches.length,78)
+  assert.equal(visited.filter(p=>p===pathOf(44)).length,2)
+  assert.equal(visited.filter(p=>p===pathOf(45)).length,1)
+})
+test('a transient 404 is recovered by retrying only that model',async()=>{
+  const visited=[]
+  const request=requestFixture(new Map(),visited)
+  let attempts=0
+  const result=await scan(async input=>{
+    if(String(input).endsWith(pathOf(44)) && ++attempts===1)return{ok:false,status:404,url:String(input),contentType:'text/html',headers:{},body:''}
+    return request(input)
+  })
+  assert.equal(attempts,2)
+  assert.equal(result.complete,true)
+  assert.equal(result.expectedProducts,79)
+  assert.equal(result.candidateCount,79)
+  assert.equal(visited.filter(p=>p===pathOf(45)).length,1)
+})

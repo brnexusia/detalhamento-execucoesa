@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckCircle2, PackageCheck, X } from 'lucide-react'
+import { confirmAction } from './ui-dialogs'
 import './scanner-publish.css'
 
 type Job = {
@@ -12,6 +13,7 @@ type Job = {
   selected_count: number
   warning_count: number
   duplicate_count: number
+  scan_warning?: string
   target_catalog_id?: string | null
 }
 
@@ -246,6 +248,7 @@ export default function ScannerPublishModule() {
       setError('Escolha um catálogo de destino válido antes de publicar os produtos.')
       return
     }
+    if (job.scan_warning && !(await confirmAction('Esta captura é parcial. Publicar somente os produtos selecionados?\n\n' + job.scan_warning))) return
     setBusyId(job.id)
     setError('')
     setSuccess(null)
@@ -301,6 +304,7 @@ export default function ScannerPublishModule() {
                 return <article key={job.id}>
                   <div>
                     <strong>{job.source_host}</strong>
+                    {job.scan_warning && <small role="alert">{job.scan_warning}</small>}
                     <span>{job.selected_count} selecionado(s){exceptions ? ` · ${exceptions} exceção(ões) ficam de fora` : ''}</span>
                     <label className="scanner-publish-mode">
                       <span>Catálogo de destino (obrigatório)</span>
