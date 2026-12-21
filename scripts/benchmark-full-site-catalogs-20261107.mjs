@@ -2,8 +2,10 @@ import { mkdir,writeFile } from 'node:fs/promises'
 import { collectCatalog } from '../server/scanner-collector.mjs'
 
 const sites=[
- {platform:'gopage',url:'https://meuestoque.catalogo.com.br/',maxProducts:500,maxPages:120},
+ // Exercise the original Vesti sharing link first; the scanner must resolve
+ // the verified canonical merchant URL, not merely substitute the test input.
  {platform:'vesti',url:'https://v.vesti.mobi/l2m/catalogo/3d65968050c8488',maxProducts:200,maxPages:40},
+ {platform:'gopage',url:'https://meuestoque.catalogo.com.br/',maxProducts:500,maxPages:120},
  {platform:'facilzap',url:'https://facilzap.app.br/damafinnalingerie',maxProducts:200,maxPages:70},
 ]
 await mkdir('artifacts/full-site-catalogs',{recursive:true})
@@ -35,6 +37,9 @@ for(const site of sites) {
     }
    },
   })
+  if(site.platform==='vesti' && (!got.candidateCount || got.complete!==true || invalidIds.length)) {
+   throw new Error('Vesti: a leitura não confirmou um catálogo público completo, com produtos distintos.')
+  }
   done=true
   candidateCount=got.candidateCount
   const expected=got.expectedProducts
