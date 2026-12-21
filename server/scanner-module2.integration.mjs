@@ -86,7 +86,7 @@ const fakeCollector = async (_sourceUrl, options = {}) => {
 const processed = await processImportJob(jobId, fakeCollector)
 assert.ok(processed)
 assert.equal(processed.status, 'processing')
-assert.equal(processed.progress, 100)
+assert.equal(processed.progress, 95, 'A coleta termina em 95%; a revisão normalizada é que chega a 100%')
 assert.equal(processed.result_count, 2)
 assert.equal(processed.platform, 'fixture')
 assert.equal(processed.pages_scanned, 5)

@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 jobs:
-  free-merchant-signup:
+  legacy-flag-payment-gate:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -36,7 +36,7 @@ jobs:
           node-version: 22
       - run: npm install --include=dev --no-audit --no-fund
       - run: npm run build
-      - name: Unit test free signup flag
+      - name: Unit test production signup payment gate
         run: node --test server/signup-billing-mode.test.mjs
       - name: Start backend without Stripe credentials
         run: |
@@ -47,7 +47,7 @@ jobs:
           done
           cat /tmp/shopvax-free-signup.log
           exit 1
-      - name: Register without card and access merchant panel
+      - name: Assert legacy flag cannot bypass production payment gate
         run: node server/free-signup.integration.mjs
       - name: Debug server startup
         if: failure()

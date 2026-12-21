@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import pg from 'pg'
+import crypto from 'node:crypto'
+import sharp from 'sharp'
 import { processImportJob, processNormalizationJob } from './scanner-hooks.mjs'
 
 const { Pool } = pg
@@ -45,6 +47,14 @@ try {
   assert.equal(response.status, 201)
   let payload = await response.json()
   const jobId = payload.job.id
+  // The publish gate correctly excludes products without locally stored media.
+  // Seed one real fixture image once; sharing it does not share product identities.
+  const store = await db.query('SELECT id FROM stores WHERE slug=$1 LIMIT 1', [account.storeSlug])
+  assert.equal(store.rowCount, 1)
+  const mediaId = crypto.randomUUID()
+  const bytes = await sharp({create:{width:30,height:30,channels:3,background:'#d8bbbb'}}).png().toBuffer()
+  await db.query('INSERT INTO media_assets(id,store_id,mime_type,original_name,byte_size,data) VALUES($1,$2,$3,$4,$5,$6)', [mediaId,store.rows[0].id,'image/png','scale-fixture.png',bytes.length,bytes])
+  const photo = '/media/' + mediaId
 
   const scaleCollector = async (_url, options = {}) => {
     let count = 0
@@ -61,7 +71,7 @@ try {
           sku: `SCALE-${String(index).padStart(5, '0')}`,
           category: index % 2 ? 'Categoria A' : 'Categoria B',
           brand: '',
-          images: [],
+          images: [photo],
           variants: [],
           properties: [],
           price: 10 + (index % 1000) / 100,
@@ -94,16 +104,17 @@ try {
   const catalogId = (await catalogResponse.json()).catalogs.find(c=>c.isDefault)?.id
   assert.ok(catalogId)
   response = await api(`/api/admin/imports/${jobId}/publish`, account.cookie, { method: 'POST', body: JSON.stringify({catalogId}) })
-  assert.equal(response.status, 200)
   payload = await response.json()
+  assert.equal(response.status, 200, JSON.stringify(payload))
   assert.equal(payload.job.status, 'completed')
   assert.equal(payload.result.created, TOTAL, 'publicação em massa precisa criar todos os 50 mil produtos')
   assert.equal(payload.result.skipped_existing, 0)
 
-  const store = await db.query('SELECT id FROM stores WHERE slug=$1 LIMIT 1', [account.storeSlug])
-  assert.equal(store.rowCount, 1)
-  const productCount = await db.query('SELECT count(*)::int AS count FROM products WHERE store_id=$1', [store.rows[0].id])
+  assert.equal(payload.result.skipped_no_image, 0)
+  const productCount = await db.query('SELECT count(*)::int AS count, count(DISTINCT sku)::int AS unique_skus, count(*) FILTER (WHERE media_url=$2)::int AS local_photos FROM products WHERE store_id=$1', [store.rows[0].id, photo])
   assert.equal(Number(productCount.rows[0].count), TOTAL)
+  assert.equal(productCount.rows[0].unique_skus, TOTAL)
+  assert.equal(productCount.rows[0].local_photos, TOTAL)
 
   response = await api(`/api/admin/imports/${jobId}/publish`, account.cookie, { method: 'POST', body: JSON.stringify({catalogId}) })
   assert.equal(response.status, 200)

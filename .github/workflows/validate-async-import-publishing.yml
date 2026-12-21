@@ -3,6 +3,8 @@ on:
   push:
     branches: [main, fix/finish-import-progress-20261107]
     paths:
+      - 'server/scanner-module2.integration.mjs'
+      - 'server/scanner-module3.integration.mjs'
       - 'server/scanner-publish-async.integration.mjs'
       - 'server/scanner-publish-progress.mjs'
       - 'server/scanner-publish-hooks.mjs'
