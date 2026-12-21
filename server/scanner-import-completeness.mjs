@@ -2,7 +2,11 @@
  * Enforce completion only for adapters that report verified pagination state.
  * Legacy generic and non-site collectors remain compatible.
  */
-export function requireCompleteCatalog(result) {
+export function requireCompleteCatalog(result, persistedCount) {
+  const reported = result?.candidateCount
+  if (result?.complete === true && Number.isSafeInteger(reported) && Number.isSafeInteger(persistedCount) && reported !== persistedCount) {
+    throw new Error(`A captura do catálogo divergiu do banco: ${reported} produto(s) capturado(s), ${persistedCount} gravado(s). A revisão foi bloqueada; tente novamente.`)
+  }
   if (result?.complete !== false) return
   const explanation = Array.isArray(result.warnings)
     ? result.warnings.map(x => String(x).slice(0, 180)).join('; ') : ''

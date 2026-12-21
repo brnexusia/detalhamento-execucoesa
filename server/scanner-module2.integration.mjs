@@ -109,4 +109,20 @@ const cookieB = await register('b')
 response = await api(`/api/admin/imports/${jobId}/candidates?limit=10`, cookieB)
 assert.equal(response.status, 404, 'outra loja não pode ler candidatos do job')
 
-console.log('[scanner module 2] collection persistence: ok')
+// A structured adapter returning "complete" cannot silently lose a streamed row.
+response = await api('/api/admin/imports', cookieA, {
+  method: 'POST',
+  body: JSON.stringify({ url: 'https://catalogo.fixture.example/mismatch' }),
+})
+assert.equal(response.status, 201)
+const mismatchJobId = (await response.json()).job.id
+const mismatch = await processImportJob(mismatchJobId, async (_url, options) => {
+  await options.onBatch([{ title: 'Produto capturado', source_url: 'https://catalogo.fixture.example/p/1', external_id: '1', price: 10 }])
+  return { platform: 'vesti', complete: true, candidateCount: 2, candidates: [], pagesScanned: 2 }
+})
+assert.equal(mismatch.status, 'failed')
+assert.match(mismatch.error, /2 produto\(s\) capturado\(s\), 1 gravado\(s\)/)
+assert.equal(mismatch.normalized_count, 0)
+assert.equal(mismatch.selected_count, 0)
+
+console.log('[scanner module 2] collection persistence and count integrity: ok')

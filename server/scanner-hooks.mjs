@@ -431,7 +431,7 @@ export async function processImportJob(jobId, collector = collectCatalog) {
     // for other adapters and for an empty incomplete Braavo capture.
     const scanWarning = braavoPartialReviewWarning(result, persistedCount)
     if (!scanWarning) {
-      requireCompleteCatalog(result)
+      requireCompleteCatalog(result, persistedCount)
       if (result?.platform === 'braavo' && !persistedCount && Number(result.candidateCount) > 0) {
         throw new Error('Braavo: nenhum produto capturado foi gravado. Tente novamente.')
       }

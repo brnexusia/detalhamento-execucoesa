@@ -889,14 +889,15 @@ function createCandidateSink(options, maxProducts) {
   const seen = new Set()
   let count = Math.max(0,Math.floor(Number(options.initialCandidatesCount || 0)))
   let chain = Promise.resolve()
+  let truncated = false
 
   const push = (items) => {
     chain = chain.then(async () => {
       const accepted = []
       for (const product of Array.isArray(items) ? items : []) {
-        if (count >= maxProducts) break
         const key = candidateKey(product)
         if (!product?.title || seen.has(key)) continue
+        if (count >= maxProducts) { truncated = true; break }
         seen.add(key)
         count += 1
         accepted.push(product)
@@ -912,6 +913,7 @@ function createCandidateSink(options, maxProducts) {
     push,
     flush: () => chain,
     get count() { return count },
+    get truncated() { return truncated },
     get candidates() { return candidates },
   }
 }
@@ -1184,7 +1186,10 @@ async function collectVesti(rootResponse, request, maxProducts, sink, onProgress
     try { payload = JSON.parse(response.body) } catch { throw new Error('O Vesti retornou catálogo em formato inesperado.') }
     const listed = Array.isArray(payload?.products) ? payload.products : []
     const products = vestiProducts(payload, context)
-    if (!products.length) { exhausted = true; break }
+    if (!products.length) {
+      if (listed.length) throw new Error('Vesti: a página contém produtos, mas nenhum pôde ser identificado.')
+      exhausted = true; break
+    }
     const signature = `${products[0]?.external_id || ''}|${products.at(-1)?.external_id || ''}|${products.length}`
     if (pageSignatures.has(signature)) throw new Error('Vesti: a API repetiu uma página de produtos; importação incompleta.')
     pageSignatures.add(signature)
@@ -1219,10 +1224,10 @@ async function collectVesti(rootResponse, request, maxProducts, sink, onProgress
     const totalPages = Number(pageMeta.last_page ?? pageMeta.total_pages)
     const hasMore = Boolean(payload?.links?.next || payload?.next_page_url) ||
       (Number.isInteger(totalPages) && totalPages>page)
-    if (!hasMore) { exhausted = true; break }
+    if (!hasMore) { exhausted = !sink.truncated; break }
   }
   await sink.flush()
-  return { candidateCount: sink.count, pagesScanned, complete: exhausted, warnings: exhausted ? [] : ['Limite de produtos atingido antes da última página do Vesti.'] }
+  return { candidateCount: sink.count, pagesScanned, complete: exhausted, warnings: exhausted ? [] : ['Limite de produtos atingido antes de confirmar todos os produtos do Vesti.'] }
 }
 
 async function mapLimit(values, limit, mapper) {
@@ -1430,7 +1435,7 @@ export async function collectCatalog(sourceUrl, options = {}) {
   if (platform === 'vesti') {
     try {
       const result = await collectVesti(rootResponse, request, maxProducts, sink, onProgress)
-      if (result.candidateCount) return { platform, pagesScanned: result.pagesScanned, candidateCount: sink.count, candidates: sink.candidates }
+      if (result.candidateCount) return { platform, pagesScanned: result.pagesScanned, candidateCount: sink.count, candidates: sink.candidates, complete: result.complete, warnings: result.warnings }
     } catch (error) {
       if (sink.count > 0 || options.strictPlatformAdapters) throw error
       // Older Vesti storefront URLs may lack a discoverable catalogue ID.
