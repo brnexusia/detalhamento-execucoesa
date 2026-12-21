@@ -1,7 +1,7 @@
 name: validate-import-scale-5k
 on:
   push:
-    branches: [fix/finish-import-progress-20261107]
+    branches: [main, fix/finish-import-progress-20261107]
   pull_request:
     branches: [main]
   workflow_dispatch:

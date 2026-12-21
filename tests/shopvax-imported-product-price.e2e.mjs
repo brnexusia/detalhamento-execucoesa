@@ -37,7 +37,7 @@ try {
     catalogId:general.id,total:products.length,categories:[{category:'Geral',count:products.length},{category:'Colar',count:4},{category:'Brincos',count:3}],
   })))
   await page.route('**/api/admin/products?*',route=>route.fulfill(json({
-    products:products.map(p=>({...p})),pagination:{page:1,limit:18,total:products.length},
+    products:products.map(p=>new URL(route.request().url()).searchParams.get('catalogId')===general.id?({...p}):({...p,catalogPrice:undefined})),pagination:{page:1,limit:18,total:products.length},
   })))
   await page.route('**/api/admin/plan-context',route=>route.fulfill(json({
     plan:{code:'ouro',name:'Ouro',limits:{photosPerProduct:20},features:{stock:false}},
@@ -48,7 +48,7 @@ try {
     product:{id:route.request().url().split('/').at(-2),images:[]},limit:20,
   })))
   await page.route(/\/api\/admin\/products\/[^/]+$/,route=>{
-    if(route.request().method()!=='PUT')return route.continue()
+    if(route.request().method()!=='PUT')return route.fallback()
     const item=products.find(p=>p.id===route.request().url().split('/').at(-1))
     assert.ok(item,'Apenas produtos conhecidos da SW podem ser editados')
     const body=route.request().postDataJSON()
@@ -60,9 +60,16 @@ try {
     if(body.catalogPrice!==undefined)item.catalogPrice=body.catalogPrice
     return route.fulfill(json({product:item}))
   })
+  const chooseGeneral = async () => {
+    await page.getByRole('button',{name:/Escolher uma pasta/}).click()
+    await page.getByRole('button',{name:general.name,exact:true}).click()
+  }
   await page.goto('http://127.0.0.1:5173/painel/produtos')
   const firstRow=page.locator('.svx-products .product-admin-card').filter({hasText:'Pantalona Celeste LUX Fluity'})
   await firstRow.waitFor({timeout:20000})
+  assert.match(await firstRow.innerText(),/89,90/,'Base geral não mistura preço de pasta')
+  await chooseGeneral()
+  await page.waitForFunction(()=>document.querySelector('.product-admin-card')?.textContent?.includes('129,90'))
   assert.match(await firstRow.innerText(),/129,90/,'Importado exibe 129,90 na lista')
   await firstRow.getByRole('button',{name:'Editar'}).click()
   const editor=page.locator('.editor-modal')
@@ -99,6 +106,8 @@ try {
   await page.reload()
   const refreshed=page.locator('.svx-products .product-admin-card').filter({hasText:'Pantalona Celeste LUX Fluity'})
   await refreshed.waitFor({timeout:20000})
+  await chooseGeneral()
+  await page.waitForFunction(()=>document.querySelector('.product-admin-card')?.textContent?.includes('109,90'))
   assert.match(await refreshed.innerText(),/109,90/,'Preço atualizado persiste ao recarregar')
 
   const second=page.locator('.svx-products .product-admin-card').filter({hasText:'Blusa Taly Fluity'})

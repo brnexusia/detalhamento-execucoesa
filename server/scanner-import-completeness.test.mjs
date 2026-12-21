@@ -31,3 +31,10 @@ test('Braavo partial review warning distinguishes persisted models and unverifie
   assert.match(braavoPartialReviewWarning({...result,complete:true,candidateCount:73},72),/divergiu/)
   assert.throws(()=>requireCompleteCatalog(result))
 })
+
+
+test('verified complete imports cannot silently lose products during persistence', () => {
+  assert.doesNotThrow(() => requireCompleteCatalog({platform:'vesti',complete:true,candidateCount:72},72))
+  assert.throws(() => requireCompleteCatalog({platform:'vesti',complete:true,candidateCount:72},43),/72 produto\(s\) capturado\(s\), 43 gravado\(s\)/)
+  assert.doesNotThrow(() => requireCompleteCatalog({platform:'generic',candidateCount:72},43))
+})

@@ -125,8 +125,13 @@ test('Vesti loads every advertised page, even after the first group of products'
  const got=await collectCatalog(source,{request,strictPlatformAdapters:true})
  assert.equal(got.platform,'vesti')
  assert.equal(got.candidateCount,2)
+ assert.equal(got.complete,true)
  assert.deepEqual(got.candidates.map(x=>x.title),['Camisa A','Camisa B'])
  assert.ok(seen.some(x=>x.includes('page=2')))
+ const capped=await collectCatalog(source,{request,strictPlatformAdapters:true,maxProducts:1})
+ assert.equal(capped.candidateCount,1)
+ assert.equal(capped.complete,false,'A limitação antes da segunda página não pode parecer completa')
+ assert.match(capped.warnings.join(' '),/Limite de produtos/)
 })
 
 
@@ -207,4 +212,24 @@ test('FácilZap does not import images from unrelated product details',async()=>
  const result=await collectCatalog(base,{request,strictPlatformAdapters:true})
  assert.equal(result.candidateCount,1)
  assert.deepEqual(result.candidates[0].images,['https://arquivos.facilzap.app.br/produtos/correto.webp'])
+})
+
+
+test('Vesti reports a truncated final page rather than silently declaring completion',async()=>{
+ const source='https://v.vesti.mobi/l2m/catalogo/3d65968050c8488'
+ const request=async(input)=>{
+  const u=new URL(input)
+  if(u.hostname==='v.vesti.mobi')return {ok:true,status:200,url:u.toString(),contentType:'text/html',body:'<html><img src="https://cdn-op.vesti.mobi/a.jpg"></html>'}
+  return {ok:true,status:200,url:u.toString(),contentType:'application/json',body:JSON.stringify({
+   products:['A','B'].map(id=>({id,name:'Camisa '+id,price:15,media:[{url:'https://cdn.vesti.mobi/'+id+'.webp'}]})),
+   links:{next:null},meta:{current_page:1,last_page:1},
+  })}
+ }
+ const capped=await collectCatalog(source,{request,strictPlatformAdapters:true,maxProducts:1})
+ assert.equal(capped.candidateCount,1)
+ assert.equal(capped.complete,false)
+ assert.match(capped.warnings.join(' '),/Limite de produtos/)
+ const exact=await collectCatalog(source,{request,strictPlatformAdapters:true,maxProducts:2})
+ assert.equal(exact.candidateCount,2)
+ assert.equal(exact.complete,true)
 })
