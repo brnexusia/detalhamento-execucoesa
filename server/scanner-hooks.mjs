@@ -4,7 +4,7 @@ import express from 'express'
 import multer from 'multer'
 import pg from 'pg'
 import { collectPdfCatalog, MAX_PDF_BYTES } from './scanner-pdf.mjs'
-import { requireCompleteCatalog } from './scanner-import-completeness.mjs'
+import { requireCompleteCatalog, braavoPartialReviewWarning, isBraavoPartialReview } from './scanner-import-completeness.mjs'
 import { traceUpload } from './upload-request-logging.mjs'
 import { ensurePdfChunkSchema, installChunkedPdfRoutes, loadChunkedPdf, clearChunkedPdf } from './scanner-pdf-chunks.mjs'
 import { collectCatalog } from './scanner-collector.mjs'
@@ -227,6 +227,7 @@ function publicJob(row) {
     platform: row.platform || '',
     pages_scanned: Number(row.pages_scanned || 0),
     error: row.error || '',
+    scan_warning: isBraavoPartialReview(row) ? row.error : '',
     created_at: row.created_at,
     updated_at: row.updated_at,
     scan_lease_at: row.scan_lease_at || null,
@@ -419,21 +420,27 @@ export async function processImportJob(jobId, collector = collectCatalog) {
       result = await collector(job.source_url, collectorOptions)
     }
 
-    // Do not progress to review as if a truncated site scan were complete.
-    // Streaming batches from an incomplete scan are discarded by the existing
-    // catch/cleanup branch so a seller can retry without importing missing items.
-    requireCompleteCatalog(result)
-
-    // Compatibilidade com coletores de testes/integrações que ainda retornam array.
+    if (result?.platform) scanningPlatform = String(result.platform)
+    // Compatibility with collectors that return an array instead of streaming.
     if (!persistedBatches && Array.isArray(result?.candidates) && result.candidates.length) await persistBatch(result.candidates)
 
     const countResult = await pool.query('SELECT count(*)::int AS count FROM import_candidates WHERE job_id=$1 AND store_id=$2', [job.id, job.store_id])
     const persistedCount = Number(countResult.rows[0]?.count || 0)
+    // Partial Braavo captures are explicitly marked as such; all valid rows
+    // survive, but nothing is auto-selected or published. Keep the strict guard
+    // for other adapters and for an empty incomplete Braavo capture.
+    const scanWarning = braavoPartialReviewWarning(result, persistedCount)
+    if (!scanWarning) {
+      requireCompleteCatalog(result)
+      if (result?.platform === 'braavo' && !persistedCount && Number(result.candidateCount) > 0) {
+        throw new Error('Braavo: nenhum produto capturado foi gravado. Tente novamente.')
+      }
+    }
     const updated = await pool.query(
       `UPDATE import_jobs
-       SET status='processing',progress=95,result_count=$1,normalized_count=0,warning_count=0,duplicate_count=0,selected_count=0,review_changed_count=0,platform=$2,pages_scanned=$3,error='',scan_worker_token=NULL,scan_lease_at=NULL,updated_at=now()
+       SET status='processing',progress=95,result_count=$1,normalized_count=0,warning_count=0,duplicate_count=0,selected_count=0,review_changed_count=0,platform=$2,pages_scanned=$3,error=$6,scan_worker_token=NULL,scan_lease_at=NULL,updated_at=now()
        WHERE id=$4 AND status='scanning' AND scan_worker_token=$5 RETURNING *`,
-      [persistedCount, String(result?.platform || 'generic'), Number(result?.pagesScanned || 0), job.id, workerToken],
+      [persistedCount, String(result?.platform || 'generic'), Number(result?.pagesScanned || 0), job.id, workerToken, scanWarning],
     )
     if (!updated.rowCount) throw new Error('O scanner foi retomado por outra instância; resultado antigo descartado.')
     return publicJob(updated.rows[0])
@@ -460,13 +467,16 @@ export async function processImportJob(jobId, collector = collectCatalog) {
         [job.id, workerToken],
       ).catch(() => ({ rows:[] })) : { rows:[] }
     const keepCheckpoint = Number(checkpoint.rows[0]?.scan_next_page || 1) > 1
+    // Preserve successfully streamed Braavo rows even for unexpected worker
+    // failures. They remain quarantined in a failed job, never published.
+    const keepBraavoRows = scanningPlatform === 'braavo' && !storedImportAssetIds.length
     try {
       await pool.query('DELETE FROM import_normalized_products WHERE job_id=$1', [job.id])
-      if (!keepCheckpoint) await pool.query('DELETE FROM import_candidates WHERE job_id=$1', [job.id])
+      if (!keepCheckpoint && !keepBraavoRows) await pool.query('DELETE FROM import_candidates WHERE job_id=$1', [job.id])
     } catch {}
     const message = error instanceof Error ? error.message : String(error)
     const failed = await pool.query(
-      "UPDATE import_jobs SET status='failed',error=$1,scan_worker_token=NULL,scan_lease_at=NULL,updated_at=now() WHERE id=$2 AND scan_worker_token=$3 AND status='scanning' RETURNING *",
+      "UPDATE import_jobs SET status='failed',error=$1,result_count=(SELECT count(*)::int FROM import_candidates c WHERE c.job_id=import_jobs.id AND c.store_id=import_jobs.store_id),normalized_count=0,warning_count=0,duplicate_count=0,selected_count=0,review_changed_count=0,scan_worker_token=NULL,scan_lease_at=NULL,updated_at=now() WHERE id=$2 AND scan_worker_token=$3 AND status='scanning' RETURNING *",
       [message.slice(0, 2000), job.id, workerToken],
     )
     console.error('[scanner] job failed:', job.id, message)
@@ -514,7 +524,7 @@ export async function processNormalizationJob(jobId, normalizer = normalizeCandi
     if (!lock.rows[0]?.ok) return null
     acquired = true
   const claimed = await pool.query(
-    `UPDATE import_jobs SET error='',updated_at=now()
+    `UPDATE import_jobs SET error=CASE WHEN platform='braavo' AND error LIKE 'Captura parcial: %' THEN error ELSE '' END,updated_at=now()
      WHERE id=$1 AND status='processing' RETURNING *`,
     [jobId],
   )
@@ -570,7 +580,7 @@ export async function processNormalizationJob(jobId, normalizer = normalizeCandi
           // before publication, even when prices and images appear complete.
           // Simple named product PDFs keep the previous selection behavior.
           // Photo labels require human review even when OCR recognizes a price.
-          selected: warnings.length === 0 && !['whatsapp','google-photos','image-link'].includes(job.platform) && !(job.platform === 'pdf' &&
+          selected: !isBraavoPartialReview(job) && warnings.length === 0 && !['whatsapp','google-photos','image-link'].includes(job.platform) && !(job.platform === 'pdf' &&
             /^pdf-(?:lookbook|fashion)-/.test(String(sourceById.get(product.source_candidate_id)?.external_id || ''))),
         }
       })
@@ -616,9 +626,9 @@ export async function processNormalizationJob(jobId, normalizer = normalizeCandi
     const duplicateCount = Math.max(0, candidateCount - normalizedCount)
     const updated = await pool.query(
       `UPDATE import_jobs
-       SET status='review',progress=100,normalized_count=$1,warning_count=$2,duplicate_count=$3,selected_count=$4,review_changed_count=0,error='',updated_at=now()
+       SET status='review',progress=100,normalized_count=$1,warning_count=$2,duplicate_count=$3,selected_count=$4,review_changed_count=0,error=$6,updated_at=now()
        WHERE id=$5 RETURNING *`,
-      [normalizedCount, Number(row.warning_count || 0), duplicateCount, Number(row.selected_count || 0), job.id],
+      [normalizedCount, Number(row.warning_count || 0), duplicateCount, Number(row.selected_count || 0), job.id, isBraavoPartialReview(job) ? job.error : ''],
     )
     return publicJob(updated.rows[0])
   } catch (error) {

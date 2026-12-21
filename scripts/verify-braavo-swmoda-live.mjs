@@ -12,7 +12,7 @@ async function visibleModels(path){
   const result=await safeRequest(origin+path)
   assert.ok(result.ok,'source listing must be available: '+path)
   const $=load(result.body)
-  return new Set($('a[href]').toArray().map(node=>{
+  return new Set($('a.tail-listagem-prod-link[href], a.ev-listagem-prod-link[href], .js-produto-card a[href], .tail-listagem-prod-item a[href], .ev-listagem-prod-item a[href]').toArray().map(node=>{
     try {
       const url=new URL($(node).attr('href'),result.url)
       if(url.origin!==origin||!/^\/p\/[^/]+\/?$/i.test(url.pathname))return ''

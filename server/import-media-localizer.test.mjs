@@ -377,3 +377,24 @@ assert.equal(manyInserts, 51)
 assert.ok(many.variantImages.every((group) => group.images.length === 10 && group.images.every(isLocalShopvaxMedia)))
 
 console.log('[import media localizer] remote images are copied into Shopvax media storage: ok')
+
+const missingOriginalRequests = []
+const recoveredBraavo = await fetchBestImportImage('https://thumb.braavo.me/slave/600/fallback.webp', {
+  request: async url => {
+    missingOriginalRequests.push(url)
+    if (url.includes('/slave/1000/')) return {ok:true,status:200,contentType:'image/webp',buffer:braavoLarge}
+    return {ok:false,status:404}
+  },
+})
+assert.equal(recoveredBraavo.width,1000)
+assert.equal(missingOriginalRequests.length,2)
+assert.match(recoveredBraavo.resolvedUrl,/\/slave\/1000\//)
+const thumbnailOnly = await fetchBestImportImage('https://thumb.braavo.me/slave/200/fallback.webp', {
+  request: async url=>url.includes('/slave/200/')
+    ? {ok:true,status:200,contentType:'image/webp',buffer:braavoSmall}
+    : {ok:false,status:404},
+})
+assert.match(thumbnailOnly.resolvedUrl,/\/slave\/200\//)
+await assert.rejects(()=>fetchBestImportImage('https://thumb.braavo.me/slave/600/missing.webp',{
+  request:async()=>({ok:false,status:404}),
+}),error=>error.status===404)

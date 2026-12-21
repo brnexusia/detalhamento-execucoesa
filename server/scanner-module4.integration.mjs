@@ -215,3 +215,73 @@ response = await api(`/api/admin/imports/${jobId}/review/${bolsa.id}`, cookieB, 
 assert.equal(response.status, 404, 'outra loja não pode editar a revisão')
 
 console.log('[scanner module 4] review persistence: ok')
+
+// Partial Braavo imports preserve the streamed snapshot and require an
+// explicit seller selection, even for rows without product-level warnings.
+async function newImport(cookie, suffix) {
+  const response = await api('/api/admin/imports', cookie, {
+    method: 'POST', body: JSON.stringify({url:'https://'+suffix+'.fixture.example/'}),
+  })
+  assert.equal(response.status,201)
+  return (await response.json()).job.id
+}
+const partialId=await newImport(cookieA,'braavo-partial')
+const partialRows=(await fakeCollector()).candidates
+const partialCollected=await processImportJob(partialId,async (_url,options)=>{
+  await options.onBatch(partialRows)
+  await options.onProgress({progress:90,pagesScanned:5,candidates:2,platform:'braavo'})
+  return {platform:'braavo',complete:false,candidateCount:2,expectedProducts:3,
+    categoriesDiscovered:2,categoriesScanned:2,pagesScanned:5,warnings:['Produto /p/pendente: HTTP 404']}
+})
+assert.equal(partialCollected.status,'processing')
+assert.equal(partialCollected.result_count,2)
+assert.match(partialCollected.scan_warning,/Captura parcial: 2 de 3/)
+const partialNormalized=await processNormalizationJob(partialId)
+assert.equal(partialNormalized.status,'review')
+assert.equal(partialNormalized.normalized_count,2)
+assert.equal(partialNormalized.selected_count,0)
+assert.match(partialNormalized.scan_warning,/HTTP 404/)
+let partialApi=await api('/api/admin/imports/'+partialId+'/review',cookieA)
+assert.equal(partialApi.status,200)
+let partialPayload=await partialApi.json()
+assert.equal(partialPayload.products.length,2)
+assert.equal(partialPayload.summary.selected_count,0)
+assert.equal(partialPayload.job.scan_warning,partialNormalized.scan_warning)
+const rawPayload=await (await api('/api/admin/imports/'+partialId+'/candidates',cookieA)).json()
+assert.equal(rawPayload.candidates.length,2)
+assert.equal(rawPayload.job.result_count,2)
+assert.equal((await api('/api/admin/imports/'+partialId+'/review',cookieB)).status,404)
+partialApi=await api('/api/admin/imports/'+partialId+'/review-selection',cookieA,{
+  method:'PATCH',body:JSON.stringify({action:'ready'}),
+})
+assert.equal(partialApi.status,200)
+partialPayload=await partialApi.json()
+assert.equal(partialPayload.summary.selected_count,1)
+assert.match(partialPayload.job.scan_warning,/Captura parcial/)
+
+// A different adapter's incomplete scan is still rejected, and its counters
+// reflect the actual stored rows instead of the old progress estimate.
+const strictId=await newImport(cookieA,'strict-partial')
+const strictFailed=await processImportJob(strictId,async (_url,options)=>{
+  await options.onBatch(partialRows)
+  await options.onProgress({progress:90,pagesScanned:5,candidates:2,platform:'gopage'})
+  return {platform:'gopage',complete:false,candidateCount:2,warnings:['página indisponível']}
+})
+assert.equal(strictFailed.status,'failed')
+assert.equal(strictFailed.result_count,0)
+assert.equal((await (await api('/api/admin/imports/'+strictId+'/candidates',cookieA)).json()).candidates.length,0)
+const emptyId=await newImport(cookieA,'braavo-empty')
+const emptyFailed=await processImportJob(emptyId,async()=>({platform:'braavo',complete:false,candidateCount:0,expectedProducts:3,warnings:['Sem detalhes válidos']}))
+assert.equal(emptyFailed.status,'failed')
+assert.equal(emptyFailed.result_count,0)
+const unexpectedId=await newImport(cookieA,'braavo-interrupted')
+const unexpected=await processImportJob(unexpectedId,async (_url,options)=>{
+  await options.onBatch(partialRows)
+  await options.onProgress({progress:90,pagesScanned:5,candidates:2,platform:'braavo'})
+  throw new Error('Unexpected interruption')
+})
+assert.equal(unexpected.status,'failed')
+assert.equal(unexpected.result_count,2)
+assert.equal((await (await api('/api/admin/imports/'+unexpectedId+'/candidates',cookieA)).json()).candidates.length,2)
+assert.equal((await api('/api/admin/imports/'+unexpectedId+'/review',cookieA)).status,409)
+console.log('[scanner module 4] partial Braavo preservation, explicit selection, strict and tenant guards: ok')

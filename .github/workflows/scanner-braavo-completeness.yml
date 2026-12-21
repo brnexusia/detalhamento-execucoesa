@@ -8,6 +8,11 @@ on:
       - 'server/scanner-hooks.mjs'
       - 'server/scanner-braavo-completeness.test.mjs'
       - 'server/scanner-module4.integration.mjs'
+      - 'server/scanner-import-completeness*'
+      - 'server/import-media-localizer*'
+      - 'src/ScannerModule1.tsx'
+      - 'src/ScannerPublishModule.tsx'
+      - 'scripts/verify-braavo-swmoda-db.mjs'
       - 'scripts/verify-braavo-swmoda-live.mjs'
       - '.github/workflows/scanner-braavo-completeness.yml'
   push:
@@ -18,6 +23,11 @@ on:
       - 'server/scanner-hooks.mjs'
       - 'server/scanner-braavo-completeness.test.mjs'
       - 'server/scanner-module4.integration.mjs'
+      - 'server/scanner-import-completeness*'
+      - 'server/import-media-localizer*'
+      - 'src/ScannerModule1.tsx'
+      - 'src/ScannerPublishModule.tsx'
+      - 'scripts/verify-braavo-swmoda-db.mjs'
       - 'scripts/verify-braavo-swmoda-live.mjs'
       - '.github/workflows/scanner-braavo-completeness.yml'
   workflow_dispatch:
@@ -36,6 +46,7 @@ jobs:
       - run: node --check server/scanner-hooks.mjs
       - run: node --test server/scanner-braavo-completeness.test.mjs server/scanner-import-completeness.test.mjs server/scanner-review-lock-order.test.mjs
       - run: npm run test:scanner:collector && npm run test:scanner:normalizer
+      - run: node --test server/import-media-localizer.test.mjs
       - run: node --test server/scanner-full-platforms.test.mjs server/scanner-architecture-fingerprint.test.mjs server/scanner-platform-media-regression.test.mjs
       - run: npm run build
   scanner-review-postgres:
@@ -79,6 +90,8 @@ jobs:
           cat /tmp/shopvax-braavo-db.log
           exit 1
       - run: node server/scanner-module4.integration.mjs
+      - name: Full live SW Moda publication in isolated test database
+        run: node scripts/verify-braavo-swmoda-db.mjs
       - if: failure()
         run: tail -120 /tmp/shopvax-braavo-db.log || true
   swmoda-public-live:
