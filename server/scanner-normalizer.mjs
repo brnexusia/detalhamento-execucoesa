@@ -231,12 +231,14 @@ function productFingerprint(candidate, normalized) {
       }
     } catch { /* original fingerprint fallback */ }
   }
-  const sku = canonicalKey(normalized.sku)
-  if (sku) return `sku:${sku}`
-  const externalId = canonicalKey(candidate?.external_id)
-  if (externalId) return `external:${externalId}`
+  const externalId = String(candidate?.external_id ?? '').trim()
+  if (externalId) return `external:${JSON.stringify([normalized.source, externalId])}`
   const sourceUrl = text(candidate?.source_url, 2048)
-  if (sourceUrl) return `url:${sourceUrl.toLowerCase()}`
+  if (sourceUrl) return `url:${sourceUrl}`
+  const occurrence = String(candidate?.__candidate_id ?? '').trim()
+  if (occurrence) return `occurrence:${JSON.stringify([normalized.source, occurrence])}`
+  const sku = String(normalized.sku ?? '').trim()
+  if (sku) return `unverified:${JSON.stringify([normalized.source, sku, normalized.name, normalized.price])}`
   return `product:${normalizedKey(normalized.name)}:${normalized.price ?? ''}`
 }
 
