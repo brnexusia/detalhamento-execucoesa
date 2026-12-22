@@ -91,6 +91,19 @@ function sanitizeVariantImages(value) {
   return result
 }
 
+function sanitizeVariantRecords(value) {
+  const number = v => v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v)
+  return (Array.isArray(value) ? value : []).filter(v => v && typeof v === 'object').map(v => ({
+    source_variant_id: String(v.source_variant_id ?? '').trim() || null,
+    selections: Object.fromEntries(Object.entries(v.selections || {}).filter(([k,x]) => typeof x === 'string' && k && x)),
+    sku: String(v.sku ?? '').trim() || null,
+    price: number(v.price),
+    stock: number(v.stock),
+    availability: typeof v.availability === 'boolean' || typeof v.availability === 'string' ? v.availability : null,
+    images: (Array.isArray(v.images) ? v.images : []).map(safeMediaUrl).filter(Boolean),
+  }))
+}
+
 export function sanitizeReviewData(value) {
   const input = value && typeof value === 'object' ? value : {}
   const images = []
@@ -117,6 +130,8 @@ export function sanitizeReviewData(value) {
     currency: text(input.currency, 10).toUpperCase(),
     images,
     variant_images: sanitizeVariantImages(input.variant_images),
+    source_product_id: String(input.source_product_id ?? '').trim() || null,
+    variant_records: sanitizeVariantRecords(input.variant_records),
     media_url: mediaUrl,
     media_type: input.media_type === 'video' ? 'video' : 'image',
     pack: text(input.pack, 160),
