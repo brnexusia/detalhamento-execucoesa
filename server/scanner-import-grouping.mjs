@@ -165,6 +165,7 @@ export function mergeImportParentProducts(values) {
     price: prices.length ? Math.min(...prices) : base.price,
     images,
     variant_images: variantImages,
+    variant_records: [...new Map(rows.flatMap(row => Array.isArray(row.variant_records) ? row.variant_records : []).map(record => [JSON.stringify(record), record])).values()],
     media_url: mediaUrl,
     media_type: base.media_type === 'video' && !images.length ? 'video' : 'image',
     variations,
