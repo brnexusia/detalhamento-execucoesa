@@ -190,6 +190,26 @@ function variantSelections(variant, propertyOrder) {
   return selections
 }
 
+
+// Preserve observed combinations independently of presentation groups.
+function normalizeVariantRecords(candidate) {
+  const order = (Array.isArray(candidate?.properties) ? candidate.properties : []).map(p => canonicalVariationName(p?.name))
+  const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
+  return (Array.isArray(candidate?.variants) ? candidate.variants : []).filter(v => v && typeof v === 'object').map(v => ({
+    source_variant_id: String(v.external_id ?? v.id ?? v.variant_id ?? '').trim() || null,
+    selections: variantSelections(v, order),
+    sku: String(v.sku ?? '').trim() || null,
+    price: number(v.price),
+    stock: number(v.stock ?? v.inventory_quantity ?? v.quantity),
+    availability: v.available ?? v.availability ?? null,
+    images: mergeImageUrls(variantImages(v), MAX_VARIANT_IMAGES),
+  }))
+}
+function mergeVariantRecords(records) {
+  // Exact duplicates only; contradictory observations remain visible.
+  return [...new Map(records.map(v => [JSON.stringify(v), v])).values()]
+}
+
 function normalizeVariantImages(candidate) {
   const properties = Array.isArray(candidate?.properties) ? candidate.properties : []
   const propertyOrder = properties.map((property) => canonicalVariationName(property?.name)).filter(Boolean).slice(0, 3)
@@ -291,6 +311,8 @@ export function normalizeCandidate(candidate) {
     currency: text(candidate?.currency, 10).toUpperCase(),
     images: normalizeImages(candidate),
     variant_images: normalizeVariantImages(candidate),
+    source_product_id: String(candidate?.external_id ?? '').trim() || null,
+    variant_records: normalizeVariantRecords(candidate),
     media_url: '',
     media_type: 'image',
     pack: text(candidate?.pack, 160),
@@ -393,6 +415,7 @@ function mergeNormalizedItems(previous, incoming) {
     currency: a.currency || b.currency,
     images,
     variant_images: variantImages,
+    variant_records: mergeVariantRecords([...a.variant_records, ...b.variant_records]),
     media_url: images[0] || a.media_url || b.media_url || '',
     media_type: images.length ? 'image' : (a.media_type || b.media_type || 'image'),
     pack: a.pack || b.pack,
